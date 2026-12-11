@@ -103,3 +103,31 @@ All seed records are fictional demonstration fixtures derived from Problem 22:
 
 - **Arun Prakash (`CASE-0001`)** links both his delivery-update email (Message 1) and his follow-up cancellation/refund email 10 minutes later (Message 8), preserving both original texts and setting `latest_customer_request` to `"Cancellation and refund"`.
 - Initial priority and category labels are demonstration fixtures only, not outputs from an AI model.
+
+---
+
+## Deterministic Complaint Intelligence Engine
+
+The `queuemind.intelligence` package implements a deterministic, LLM-free prioritisation pipeline that ranks **actual customer risk** above emotional tone or arrival order:
+
+1. **Complaint Classifier** (`queuemind/intelligence/classifier.py`): Identifies the primary `CaseCategory` from message text (including Hinglish phrases) and attachment metadata, returning supporting evidence and confidence. For consolidated cases, the latest non-empty request determines the current primary category while preserving historical messages.
+2. **Risk Detector** (`queuemind/intelligence/risk_detector.py`): Independently detects structured `RiskType` signals (`ELECTRICAL_HAZARD`, `FIRE_HAZARD`, `PHYSICAL_INJURY`, `PRODUCT_SAFETY`, `LEGAL_EXPOSURE`, `SUSPECTED_FRAUD`, `FINANCIAL_DISPUTE`, `PUBLIC_REPUTATION`, `REPEATED_UNRESOLVED_COMPLAINT`, `DELIVERY_DELAY`, `PRODUCT_FAILURE`), tracks missing information, and attributes evidence sources (`customer_message`, `company_record`, `attachment_metadata`, `system_inference`).
+3. **Priority Engine** (`queuemind/intelligence/priority_engine.py`):
+   - **Hard Overrides** (applied before scoring, independent of sentiment or follower count):
+     - `P0_CRITICAL`: Any electrical, fire, physical injury, or product safety hazard.
+     - `P1_HIGH`: Formal legal exposure (legal notice / law firm / court notice) or suspected staff fraud.
+   - **Configurable Weighted Scoring** (`queuemind/intelligence/constants.py`):
+     `0.30 * Risk Severity + 0.25 * Customer Impact + 0.20 * Time Sensitivity + 0.15 * Unresolved History + 0.10 * Public Exposure` (0–100, mapped to `P1_HIGH` ≥80, `P2_ELEVATED` 60–79, `P3_NORMAL` 30–59, `P4_LOW` <30).
+4. **Decision Explainer** (`queuemind/intelligence/decision_explainer.py`): Generates a structured `CaseAssessmentResult` with applied overrides, score breakdown, sourced evidence, missing information, and human-review flags.
+5. **Assessment Service** (`queuemind/intelligence/assessment_service.py`): Exposes `assess_case(session, case_id)` and `assess_all_cases(session)` to evaluate consolidated cases, persist `RiskAssessment` + `AuditLog` rows (skipping duplicate unchanged assessments), and update case metadata without mutating historical messages.
+
+### Running the Intelligence Engine & Benchmark
+
+```bash
+# Assess all seeded cases in Python
+.venv/bin/python -c "from queuemind.db.session import get_session_factory; from queuemind.intelligence import assess_all_cases; s = get_session_factory()(); print([(a.priority.value, a.case_id) for a in assess_all_cases(s)])"
+
+# Run full test suite (Phase 1 + Phase 2 + Benchmark + Adversarials
+.venv/bin/pytest -v
+.venv/bin/ruff check .
+```
