@@ -1,0 +1,1 @@
+"""QueueMind FastAPI application package."""
