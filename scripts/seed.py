@@ -12,6 +12,7 @@ from uuid import UUID, uuid5
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from queuemind.audit import record_audit_event
 from queuemind.db.models import (
     AuditLog,
     Case,
@@ -21,7 +22,7 @@ from queuemind.db.models import (
     CustomerIdentity,
     RiskAssessment,
 )
-from queuemind.db.session import get_session_factory
+from queuemind.db.session import ensure_default_tenant, get_session_factory
 from queuemind.enums import (
     ActorType,
     CaseCategory,
@@ -499,6 +500,7 @@ def _build_seed_payload() -> dict[str, Any]:
 
 def seed_database(session: Session) -> SeedSummary:
     """Idempotently seed the 8 hackathon complaint messages and 7 consolidated cases."""
+    ensure_default_tenant(session)
     payload = _build_seed_payload()
     summary = SeedSummary()
 
@@ -636,19 +638,20 @@ def seed_database(session: Session) -> SeedSummary:
 
         audit_id = _seed_uuid(f"audit:{item['key']}")
         if session.get(AuditLog, audit_id) is None:
-            session.add(
-                AuditLog(
-                    id=audit_id,
-                    case_id=case_id,
-                    actor_type=ActorType.SEED,
-                    actor_id="scripts.seed",
-                    action="SEED_CASE_CREATED",
-                    details={
-                        "case_reference": item["case_reference"],
-                        "initial_priority": item["priority"].value,
-                        "is_demonstration_seed": True,
-                    },
-                )
+            record_audit_event(
+                session,
+                entry_id=audit_id,
+                case_id=case_id,
+                actor_type=ActorType.SEED,
+                actor_id="scripts.seed",
+                action="SEED_CASE_CREATED",
+                target_type="case",
+                target_id=item["case_reference"],
+                details={
+                    "case_reference": item["case_reference"],
+                    "initial_priority": item["priority"].value,
+                    "is_demonstration_seed": True,
+                },
             )
 
     session.commit()

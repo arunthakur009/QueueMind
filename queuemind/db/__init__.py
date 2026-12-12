@@ -1,6 +1,13 @@
 """Database package exports."""
 
-from queuemind.db.base import Base, UTCDateTime, utc_now
+from queuemind.db.base import (
+    DEFAULT_TENANT_ID,
+    DEFAULT_TENANT_NAME,
+    DEFAULT_TENANT_SLUG,
+    Base,
+    UTCDateTime,
+    utc_now,
+)
 from queuemind.db.models import (
     Approval,
     AuditLog,
@@ -9,15 +16,20 @@ from queuemind.db.models import (
     ComplaintMessage,
     Customer,
     CustomerIdentity,
+    ExternalActionExecution,
     RiskAssessment,
+    Tenant,
+    User,
 )
 from queuemind.db.session import (
     create_db_engine,
     create_session_factory,
+    ensure_default_tenant,
     get_db,
     get_engine,
     get_session_factory,
     init_db,
+    reset_engine_cache,
 )
 
 __all__ = [
@@ -29,13 +41,21 @@ __all__ = [
     "ComplaintMessage",
     "Customer",
     "CustomerIdentity",
+    "DEFAULT_TENANT_ID",
+    "DEFAULT_TENANT_NAME",
+    "DEFAULT_TENANT_SLUG",
+    "ExternalActionExecution",
     "RiskAssessment",
+    "Tenant",
     "UTCDateTime",
+    "User",
     "create_db_engine",
     "create_session_factory",
+    "ensure_default_tenant",
     "get_db",
     "get_engine",
     "get_session_factory",
     "init_db",
+    "reset_engine_cache",
     "utc_now",
 ]

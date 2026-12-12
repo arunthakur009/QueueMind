@@ -1,9 +1,15 @@
 """SQLAlchemy DeclarativeBase and shared column types/helpers."""
 
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import DateTime, TypeDecorator
 from sqlalchemy.orm import DeclarativeBase
+
+# Deterministic default organization UUID for single-tenant compatibility & Phase 1-3 seeds
+DEFAULT_TENANT_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
+DEFAULT_TENANT_SLUG = "default"
+DEFAULT_TENANT_NAME = "QueueMind Default Organization"
 
 
 def utc_now() -> datetime:

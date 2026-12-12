@@ -1,0 +1,90 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-queuemind}
+      POSTGRES_USER: ${POSTGRES_USER:-queuemind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-queuemind} -d ${POSTGRES_DB:-queuemind}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      QUEUEMIND_ENV: ${QUEUEMIND_ENV:-production}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-queuemind}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-queuemind}
+      QUEUEMIND_AUTH_SECRET: ${QUEUEMIND_AUTH_SECRET:?QUEUEMIND_AUTH_SECRET must be set}
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      QUEUEMIND_ENV: ${QUEUEMIND_ENV:-production}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-queuemind}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-queuemind}
+      QUEUEMIND_AUTH_SECRET: ${QUEUEMIND_AUTH_SECRET:?QUEUEMIND_AUTH_SECRET must be set}
+      QUEUEMIND_CORS_ORIGINS: ${QUEUEMIND_CORS_ORIGINS:-["http://localhost:3000"]}
+      QUEUEMIND_DB_POOL_SIZE: ${QUEUEMIND_DB_POOL_SIZE:-10}
+      QUEUEMIND_DB_MAX_OVERFLOW: ${QUEUEMIND_DB_MAX_OVERFLOW:-20}
+      QUEUEMIND_DB_STATEMENT_TIMEOUT_MS: ${QUEUEMIND_DB_STATEMENT_TIMEOUT_MS:-5000}
+      QUEUEMIND_RATE_LIMIT_REQUESTS: ${QUEUEMIND_RATE_LIMIT_REQUESTS:-120}
+      QUEUEMIND_AUTH_RATE_LIMIT_REQUESTS: ${QUEUEMIND_AUTH_RATE_LIMIT_REQUESTS:-20}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      QUEUEMIND_API_URL: http://backend:8000
+      QUEUEMIND_LLM_PROVIDER: ${QUEUEMIND_LLM_PROVIDER:-openrouter}
+      QUEUEMIND_AGENT_MODEL: ${QUEUEMIND_AGENT_MODEL:-}
+      QUEUEMIND_MODEL_CONTEXT_WINDOW: ${QUEUEMIND_MODEL_CONTEXT_WINDOW:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      QUEUEMIND_BACKEND_TOKEN: ${QUEUEMIND_BACKEND_TOKEN:-}
+      QUEUEMIND_BACKEND_USERNAME: ${QUEUEMIND_BACKEND_USERNAME:-}
+      QUEUEMIND_BACKEND_PASSWORD: ${QUEUEMIND_BACKEND_PASSWORD:-}
+      QUEUEMIND_BACKEND_TIMEOUT_MS: ${QUEUEMIND_BACKEND_TIMEOUT_MS:-10000}
+      QUEUEMIND_USE_MOCK_MODEL: ${QUEUEMIND_USE_MOCK_MODEL:-0}
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

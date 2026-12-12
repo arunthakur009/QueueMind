@@ -16,6 +16,7 @@ from queuemind.intelligence.rules import (
     SENTIMENT_RULES,
     SIMPLE_TROUBLESHOOTING_RULES,
     VULNERABILITY_CONTEXT_RULES,
+    find_category_matches,
     find_matches,
 )
 
@@ -181,8 +182,8 @@ def detect_risks(
                 msg_id,
             )
 
-        # 5. Delivery delay
-        for lbl in find_matches(text, CATEGORY_RULES[CaseCategory.DELIVERY]):
+        # 5. Delivery delay (context-aware: distinguishes physical delivery from refund delays)
+        for lbl in find_category_matches(text, CaseCategory.DELIVERY):
             _add_risk(RiskType.DELIVERY_DELAY)
             _add_evidence(lbl, RiskType.DELIVERY_DELAY, EvidenceSource.CUSTOMER_MESSAGE, msg_id)
 

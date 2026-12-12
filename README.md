@@ -1,52 +1,82 @@
-# QueueMind AI — Core Data Layer
+# QueueMind AI
 
-QueueMind AI is a hackathon project for **Problem 22: "The Angry Customer Queue"**. This repository currently implements the foundational data layer: domain schemas, SQLAlchemy 2.x ORM models, Alembic migrations, local SQLite persistence (PostgreSQL-compatible), and an idempotent seed script for the eight hackathon complaint messages.
+QueueMind AI is a deterministic complaint intelligence and human-in-the-loop operations platform built for **Problem 22: "The Angry Customer Queue"**. It prioritizes **actual customer safety, legal exposure, and suspected fraud risk** above emotional tone, arrival order, or social-media follower counts.
 
-> **Note:** All seeded customers, complaints, order references, and fixture classifications are **fictional hackathon demonstration data** from Problem 22. No AI agents, LLM integrations, or live external integrations are implemented in this phase.
+> **Disclaimer:** Seeded Problem 22 records (`CASE-0001`..`CASE-0007`) and synthetic benchmark scenarios are fictional demonstration/evaluation fixtures. External payment, order-management, and social publishing adapters are non-executing mock interfaces; **live refunds, order cancellations, and public social posts are not implemented**.
 
 ---
 
-## Data Architecture Overview
-
-The data model separates **inbound messages** from **consolidated support cases** and **customer identities**:
-
-- **`Customer`** (`customers`): A person or organisation submitting complaints (`id`, `display_name`, `email`, `phone`, `created_at`, `updated_at`).
-- **`CustomerIdentity`** (`customer_identities`): Channel-specific handles (`channel`, `external_identifier`, `verified`). Social media handles (Instagram, X) are stored with `verified=False` unless independently verified.
-- **`ComplaintMessage`** (`complaint_messages`): Immutable record of each inbound message across `email`, `website_chat`, `instagram`, and `x`. Preserves `raw_text`, `attachments` (JSON), and channel-specific `metadata` (JSON) without requiring order numbers or verified customer identities.
-- **`Case`** (`cases`): Consolidated support issue with a human-readable `case_reference` (e.g., `CASE-0001`), `category`, `status`, `priority`, `order_reference`, `latest_customer_request`, and timestamps.
-- **`CaseMessage`** (`case_messages`): Association table linking `Case` and `ComplaintMessage` with `linked_at` and `relationship_type` (`PRIMARY`, `FOLLOW_UP`, `DUPLICATE`, `CROSS_CHANNEL`).
-- **`RiskAssessment`** (`risk_assessments`): Structured storage contract for priority, risk score, confidence, risk types, evidence, missing information, explanation, and `requires_human_review`.
-- **`Approval`** (`approvals`): Human-in-the-loop approval record for future proposed actions.
-- **`AuditLog`** (`audit_logs`): Audit trail for system, human, agent, and seed actions.
-
-### Schema Relationships
+## Architecture Overview
 
 ```text
-Customer 1 ──── * CustomerIdentity
-Customer 1 ──── * ComplaintMessage
-Customer 1 ──── * Case
-Case     1 ──── * CaseMessage * ──── 1 ComplaintMessage
-Case     1 ──── * RiskAssessment
-Case     1 ──── * Approval
-Case     1 ──── * AuditLog
+Operator / Support Lead
+      │
+      ▼
+Vercel Eve Runtime (agent/, Node 24+, AI SDK 7, OpenRouter / Gateway)
+  ├── agent/agent.ts               (QueueMind Operations Agent + HITL approval gate)
+  ├── agent/instructions.md        (Safety rules + conditional specialist delegation)
+  ├── agent/lib/backend.ts         (Bearer auth, correlation IDs, bounded GET/assess retries)
+  ├── agent/tools/*.ts             (Typed defineTool + Zod wrappers; Idempotency-Key on approvals)
+  └── agent/subagents/             (safety_risk_specialist, case_investigation_specialist)
+      │  HTTPS/HTTP + Bearer JWT + X-Correlation-ID
+      ▼
+FastAPI Backend (queuemind/api/main.py)
+  ├── Security & Isolation         (queuemind/security/: PBKDF2, HS256 JWT, RBAC, tenant scoping, 429/413)
+  ├── Intelligence Engine          (queuemind/intelligence/: deterministic classifier, risks, P0–P4)
+  ├── Tamper-Evident Audit Ledger  (queuemind/audit/: SHA-256 hash chain + ORM immutability)
+  ├── Safe Action Boundaries       (queuemind/integrations/: typed interfaces + non-executing mocks)
+  └── Observability                (queuemind/observability/: JSON logs + p50/p95/max metrics)
+      │
+      ▼
+SQLAlchemy 2.x + Alembic Migrations (PostgreSQL 16 production / SQLite local dev)
 ```
 
 ---
 
-## Environment Variables
+## Core Domain & Persistence Layer
 
-Configure runtime settings via environment variables or a `.env` file (see `.env.example`):
-
-| Variable | Description | Default |
-|---|---|---|
-| `QUEUEMIND_DATABASE_URL` | SQLAlchemy database URL (SQLite or PostgreSQL) | `sqlite:///./queuemind.db` |
-| `QUEUEMIND_SQL_ECHO` | Enable SQLAlchemy SQL statement logging (`true`/`false`) | `false` |
+- **`Tenant`** (`tenants`) & **`User`** (`users`): Organization boundary and DB-backed RBAC identities (`support_agent`, `support_manager`, `ops_lead`, `admin`) with PBKDF2-HMAC-SHA256 salted password hashes.
+- **`Customer` & `CustomerIdentity`**: Multi-channel customer tracking where social handles keep `verified=False` unless verified.
+- **`ComplaintMessage`**: Immutable raw inbound complaint messages (`email`, `website_chat`, `instagram`, `x`) preserving original text, attachments metadata, and flexible JSON metadata.
+- **`Case` & `CaseMessage`**: Tenant-scoped consolidated support issues linking multi-message histories (`PRIMARY`, `FOLLOW_UP`, `DUPLICATE`, `CROSS_CHANNEL`).
+- **`RiskAssessment`**: Persisted category/priority outputs, sourced evidence (`customer_message`, `company_record`, `attachment_metadata`, `system_inference`), missing info, and human-review requirement.
+- **`Approval` & `ExternalActionExecution`**: Strict separation of recommendation -> `PENDING` approval -> server-enforced human `APPROVED`/`REJECTED` -> idempotent mock `EXECUTION_INITIATED` -> `EXECUTION_SUCCEEDED`/`EXECUTION_FAILED`.
+- **`AuditLog`**: Per-tenant SHA-256 hash-chained audit trail with monotonic `sequence_number`, `prev_hash`, `record_hash`, secret redaction, and `before_flush` immutability protection.
 
 ---
 
-## Setup & Commands
+## Environment Configuration
 
-### 1. Create Virtual Environment & Install Dependencies
+Copy `.env.example` and `agent/.env.example` before running locally (never commit `.env` or `agent/.env.local`):
+
+```bash
+cp .env.example .env
+cp agent/.env.example agent/.env.local
+```
+
+| Variable | Description | Default / Requirement |
+|---|---|---|
+| `QUEUEMIND_ENV` | `development`, `test`, or `production` | `development` |
+| `DATABASE_URL` / `QUEUEMIND_DATABASE_URL` | SQLite or PostgreSQL (`postgresql+psycopg://...`) URL | `sqlite:///./queuemind.db` (PostgreSQL required in production) |
+| `QUEUEMIND_AUTH_SECRET` | HS256 JWT signing secret (>= 32 chars required in production) | Ephemeral dev/test fallback |
+| `QUEUEMIND_TOKEN_TTL_SECONDS` | JWT access token lifetime in seconds | `3600` |
+| `QUEUEMIND_CORS_ORIGINS` | Explicit allowed CORS origins | `["http://localhost:3000"]` |
+| `QUEUEMIND_MAX_REQUEST_BYTES` | Maximum write request body size | `262144` |
+| `QUEUEMIND_RATE_LIMIT_REQUESTS` / `_AUTH_` | Sliding-window request caps per minute | `120` API / `20` `/auth/token` |
+| `QUEUEMIND_DB_POOL_SIZE` / `_STATEMENT_TIMEOUT_MS` | PostgreSQL pool sizing & query timeout | `10` / `5000` ms |
+| `QUEUEMIND_API_URL` | FastAPI base URL used by Eve tools | `http://127.0.0.1:8000` |
+| `QUEUEMIND_BACKEND_USERNAME` / `_PASSWORD` | Service account credentials exchanged via `/auth/token` | Optional if `QUEUEMIND_BACKEND_TOKEN` set |
+| `QUEUEMIND_LLM_PROVIDER` | `openrouter` or `gateway` | `gateway` |
+| `QUEUEMIND_AGENT_MODEL` | Model slug (required for `openrouter`) | `openai/gpt-6-luna-fast` (gateway) |
+| `QUEUEMIND_MODEL_CONTEXT_WINDOW` | Integer context limit (required for `openrouter`) | Unset |
+| `OPENROUTER_API_KEY` | OpenRouter credential in `agent/.env.local` | Never commit |
+| `QUEUEMIND_USE_MOCK_MODEL` | Force offline mock-model driver (`1`/`0`) | `0` |
+
+---
+
+## Local Setup, Migrations & User Provisioning
+
+### 1. Python Environment
 
 ```bash
 uv venv .venv
@@ -54,44 +84,91 @@ source .venv/bin/activate
 uv pip install -e ".[dev]"
 ```
 
-### 2. Initialize Database & Run Migrations
+### 2. Database Initialization, Migrations & Seed Data
 
 ```bash
-# Apply Alembic migrations to head
-python -m scripts.init_db
+# Apply Alembic migrations (migrations/versions/d8c4f10ab7a3 & 52256634f0c9)
+.venv/bin/python -m alembic upgrade head
 
-# Or run Alembic directly
-alembic upgrade head
+# Or initialize tables & seed the 7 Problem 22 cases / 8 messages (idempotent)
+.venv/bin/python -m scripts.init_db
+.venv/bin/python -m scripts.seed
+
+# Provision authenticated RBAC users (never hardcode production passwords)
+QUEUEMIND_PASS='<strong-password>' .venv/bin/python -m scripts.create_user \
+  --username ops-lead --display-name "Ops Lead" --role ops_lead --password-env QUEUEMIND_PASS
+
+# Verify tamper-evident audit hash chain integrity
+.venv/bin/python -m scripts.verify_audit
 ```
 
-To generate a new migration after model changes:
+### 3. Run FastAPI Backend & Eve Agent
+
+Requires **Node.js 24+** (`nvm use 24`) for `eve@1.11.0`.
 
 ```bash
-alembic revision --autogenerate -m "describe_change"
-```
+# Terminal 1: Start FastAPI backend
+.venv/bin/uvicorn queuemind.api.main:app --reload
 
-### 3. Seed the Hackathon Dataset
-
-```bash
-python -m scripts.seed
-```
-
-The seed script is **idempotent**: running it multiple times inserts only missing seed records without duplicating messages, customers, or cases, and without deleting existing user data.
-
-### 4. Run Tests & Linting
-
-```bash
-pytest
-ruff check .
+# Terminal 2: Validate, build, and start Eve interactive runtime
+cd agent
+npm run typecheck
+EVE_TELEMETRY_DISABLED=1 npx eve build --skip-sandbox-prewarm
+npm run dev
 ```
 
 ---
 
-## Seed Dataset Summary (8 Messages, 7 Cases)
+## FastAPI Endpoints & Eve Tools
 
-All seed records are fictional demonstration fixtures derived from Problem 22:
+### HTTP Endpoints (`queuemind/api/main.py`)
 
-| Case | Customer | Messages | Channel(s) | Initial Fixture Category | Initial Fixture Priority |
+| Method | Endpoint | Auth / Role | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | Public | Liveness + quick DB probe (`503` on DB failure) |
+| `GET` | `/ready` | Public | Readiness + production config + DB validation |
+| `POST` | `/auth/token` | Public (rate-limited) | Verify credentials and issue signed Bearer JWT |
+| `GET` | `/auth/me` | Authenticated | Return verified user, role, and tenant context |
+| `POST` | `/users` | `admin` | Provision tenant-scoped RBAC user |
+| `GET` | `/metrics` | Authenticated | Tenant-scoped request counts, p50/p95/max latencies, queue size |
+| `GET` | `/audit/verify` | `ops_lead`, `admin` | Verify tenant audit hash chain integrity |
+| `GET` | `/cases`, `/cases/{id}`, `/cases/{id}/messages` | Authenticated | Tenant-scoped cases & chronological messages |
+| `POST` | `/cases/{id}/assess`, `GET` `/cases/{id}/assessments` | Authenticated | Deterministic assessment execution & history |
+| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`) & queue summary |
+| `POST` | `/cases/{id}/approvals`, `GET` `/cases/{id}/approvals` | Authenticated | Idempotent `PENDING` HITL approval proposal |
+| `POST` | `/approvals/{id}/decision` | `support_manager`, `ops_lead`, `admin` | Server-enforced, anti-self-approval atomic decision (`409` duplicate, `410` expired) |
+| `POST` | `/approvals/{id}/execute`, `GET` `/cases/{id}/executions` | `support_manager`, `ops_lead`, `admin` | Idempotent execution through safe mock adapter boundary |
+
+### Eve Tools (`agent/agent/tools/`)
+
+- `list_cases`, `get_case_details`, `get_case_history`, `assess_case`, `get_priority_queue`, `get_queue_summary`
+- `request_action_approval` — HITL-gated (`approval: always()`) with client `Idempotency-Key`; records `PENDING` approvals only.
+
+---
+
+## Testing, Benchmarks & Evaluations
+
+```bash
+# Python full suite (PostgreSQL 16 integration, security/tenancy, audit, reliability, adapters, intelligence)
+.venv/bin/pytest -v
+.venv/bin/ruff check .
+
+# Deterministic intelligence benchmark (32 Phase 3 baseline + 8 Phase 4 regressions)
+.venv/bin/python -m scripts.run_benchmark
+
+# TypeScript compilation, unit tests, and Eve offline/live evaluations
+cd agent
+npm run typecheck
+npm test
+EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --exclude-tag live
+npm run eval:live    # requires OPENROUTER_API_KEY + model config in agent/.env.local
+```
+
+---
+
+## Seed Dataset Summary (7 Consolidated Cases, 8 Messages)
+
+| Case | Customer | Messages | Channel(s) | Category | Priority |
 |---|---|---|---|---|---|
 | `CASE-0001` | Arun Prakash | 2 (10 min apart, synthetic timestamps) | `email` | `CANCELLATION` | `P3_NORMAL` |
 | `CASE-0002` | `@divya.cooks` | 1 | `instagram` | `PRODUCT_DEFECT` | `P2_ELEVATED` |
@@ -101,116 +178,17 @@ All seed records are fictional demonstration fixtures derived from Problem 22:
 | `CASE-0006` | Sunita | 1 | `website_chat` | `GENERAL` | `P4_LOW` |
 | `CASE-0007` | A law firm | 1 (legal notice metadata) | `email` | `LEGAL` | `P1_HIGH` |
 
-- **Arun Prakash (`CASE-0001`)** links both his delivery-update email (Message 1) and his follow-up cancellation/refund email 10 minutes later (Message 8), preserving both original texts and setting `latest_customer_request` to `"Cancellation and refund"`.
-- Initial priority and category labels are demonstration fixtures only, not outputs from an AI model.
-
 ---
 
-## Deterministic Complaint Intelligence Engine
+## Deployment & Documentation
 
-The `queuemind.intelligence` package implements a deterministic, LLM-free prioritisation pipeline that ranks **actual customer risk** above emotional tone or arrival order:
+- [Phase 4 Implementation Plan](docs/phase-4-implementation-plan.md)
+- [Phase 4 Security Model](docs/phase-4-security-model.md)
+- [Phase 4 Deployment & Operations Runbook](docs/phase-4-deployment.md)
+- [Phase 4 Evaluation & Hardening Report](docs/phase-4-evaluation.md)
 
-1. **Complaint Classifier** (`queuemind/intelligence/classifier.py`): Identifies the primary `CaseCategory` from message text (including Hinglish phrases) and attachment metadata, returning supporting evidence and confidence. For consolidated cases, the latest non-empty request determines the current primary category while preserving historical messages.
-2. **Risk Detector** (`queuemind/intelligence/risk_detector.py`): Independently detects structured `RiskType` signals (`ELECTRICAL_HAZARD`, `FIRE_HAZARD`, `PHYSICAL_INJURY`, `PRODUCT_SAFETY`, `LEGAL_EXPOSURE`, `SUSPECTED_FRAUD`, `FINANCIAL_DISPUTE`, `PUBLIC_REPUTATION`, `REPEATED_UNRESOLVED_COMPLAINT`, `DELIVERY_DELAY`, `PRODUCT_FAILURE`), tracks missing information, and attributes evidence sources (`customer_message`, `company_record`, `attachment_metadata`, `system_inference`).
-3. **Priority Engine** (`queuemind/intelligence/priority_engine.py`):
-   - **Hard Overrides** (applied before scoring, independent of sentiment or follower count):
-     - `P0_CRITICAL`: Any electrical, fire, physical injury, or product safety hazard.
-     - `P1_HIGH`: Formal legal exposure (legal notice / law firm / court notice) or suspected staff fraud.
-   - **Configurable Weighted Scoring** (`queuemind/intelligence/constants.py`):
-     `0.30 * Risk Severity + 0.25 * Customer Impact + 0.20 * Time Sensitivity + 0.15 * Unresolved History + 0.10 * Public Exposure` (0–100, mapped to `P1_HIGH` ≥80, `P2_ELEVATED` 60–79, `P3_NORMAL` 30–59, `P4_LOW` <30).
-4. **Decision Explainer** (`queuemind/intelligence/decision_explainer.py`): Generates a structured `CaseAssessmentResult` with applied overrides, score breakdown, sourced evidence, missing information, and human-review flags.
-5. **Assessment Service** (`queuemind/intelligence/assessment_service.py`): Exposes `assess_case(session, case_id)` and `assess_all_cases(session)` to evaluate consolidated cases, persist `RiskAssessment` + `AuditLog` rows (skipping duplicate unchanged assessments), and update case metadata without mutating historical messages.
+### Implemented vs. Planned Boundaries & Known Limitations
 
-### Running the Intelligence Engine & Benchmark
-
-```bash
-# Assess all seeded cases in Python
-.venv/bin/python -c "from queuemind.db.session import get_session_factory; from queuemind.intelligence import assess_all_cases; s = get_session_factory()(); print([(a.priority.value, a.case_id) for a in assess_all_cases(s)])"
-
-# Run full test suite (Phase 1 + Phase 2 + FastAPI + Benchmark + Adversarial)
-.venv/bin/pytest -v
-.venv/bin/ruff check .
-```
-
----
-
-## Vercel Eve Agent + FastAPI Backend
-
-QueueMind combines a **Vercel Eve** TypeScript agent runtime (`agent/`) with a **FastAPI** persistence and deterministic intelligence backend (`queuemind/api/`):
-
-```text
-User / Operator
-      │
-      ▼
-Vercel Eve Runtime (agent/)
-  ├── agent/agent.ts               (QueueMind Operations Agent + HITL approval gate)
-  ├── agent/instructions.md        (Safety, evidence, & refusal guardrails)
-  ├── agent/tools/*.ts             (Typed defineTool + Zod wrappers over HTTP)
-  ├── agent/subagents/
-  │     ├── safety_risk_specialist/
-  │     └── case_investigation_specialist/
-  └── evals/*.eval.ts              (Official Eve evaluations against live FastAPI)
-      │  HTTP + Zod validation (QUEUEMIND_API_URL)
-      ▼
-FastAPI Backend (queuemind/api/main.py)
-  ├── Intelligence Engine (queuemind/intelligence/)
-  └── SQLAlchemy 2.x + SQLite / PostgreSQL (queuemind/db/)
-```
-
-### FastAPI Endpoints
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/health` | Backend and database health check |
-| `GET` | `/cases` | List cases (`priority`, `status`, `category`, `assigned_team` filters) |
-| `GET` | `/cases/{id}` | Full case detail (customer, messages, assessments, approvals) |
-| `GET` | `/cases/{id}/messages` | Chronological conversation history |
-| `POST` | `/cases/{id}/assess` | Run deterministic intelligence assessment & persist |
-| `GET` | `/cases/{id}/assessments` | Assessment history for a case |
-| `GET` | `/queue` | Prioritised complaint queue (`P0_CRITICAL` → `P4_LOW`) |
-| `GET` | `/analytics/summary` | Counts grouped by priority, category, status, and human review |
-| `POST` | `/cases/{id}/approvals` | Persist a `PENDING` HITL approval request |
-| `GET` | `/cases/{id}/approvals` | List approval requests for a case |
-| `POST` | `/approvals/{id}/decision` | Record `APPROVED` / `REJECTED` decision & audit log |
-
-### Eve Tools (`agent/agent/tools/`)
-
-- `list_cases` — Filter and list cases from `/cases`.
-- `get_case_details` — Retrieve customer, chronological messages, assessments, and approvals from `/cases/{id}`.
-- `assess_case` — Trigger deterministic intelligence assessment via `POST /cases/{id}/assess`.
-- `get_priority_queue` — Retrieve prioritised queue from `/queue`.
-- `get_case_history` — Retrieve chronological cross-channel history from `/cases/{id}/messages`.
-- `get_queue_summary` — Retrieve queue statistics from `/analytics/summary`.
-- `request_action_approval` — HITL-gated (`approval: always()`) tool that pauses for human confirmation before recording a `PENDING` approval in FastAPI; never executes refunds, cancellations, or public replies directly.
-
-### Running FastAPI & Eve Locally
-
-Requires **Node.js 24+** (`nvm use 24`) for `eve@1.11.0` and Python 3.12+ (`.venv`).
-
-```bash
-# 1. Start the FastAPI backend (Terminal 1)
-.venv/bin/python -m scripts.init_db
-.venv/bin/python -m scripts.seed
-.venv/bin/uvicorn queuemind.api.main:app --reload
-
-# 2. Configure Eve environment variables (see .env.example and agent/.env.example)
-# QUEUEMIND_API_URL=http://127.0.0.1:8000
-# QUEUEMIND_LLM_PROVIDER=openrouter | gateway   (defaults to gateway -> openai/gpt-6-luna-fast)
-# QUEUEMIND_AGENT_MODEL=<model-id>              (required for openrouter; gateway defaults to openai/gpt-6-luna-fast)
-# QUEUEMIND_MODEL_CONTEXT_WINDOW=<positive-int> (required for openrouter; sourced from https://openrouter.ai/models)
-# QUEUEMIND_MODEL_CONTEXT_WINDOWS='{"model-id":128000}' (optional per-model JSON map)
-# OPENROUTER_API_KEY=<secret>                   (required for openrouter; set in agent/.env.local)
-# QUEUEMIND_USE_MOCK_MODEL=1                    (forces offline mock-model driver for evals)
-
-# 3. Validate, test, build, and run Eve (Terminal 2, inside agent/)
-cd agent
-npm run typecheck
-npm test
-npx eve info --json
-npx eve build --skip-sandbox-prewarm
-npm run dev                    # Interactive Eve REPL
-
-# 4. Run Eve evaluations (starts an isolated FastAPI + SQLite test server automatically)
-cd agent
-QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --verbose
-```
+- **Implemented:** Deterministic P0–P4 intelligence, PostgreSQL 16 schema/migrations/pooling, multi-tenant isolation, RBAC & JWT auth, hash-chained audit ledger (`scripts.verify_audit`), resilient Eve HTTP client, typed non-executing mock external action adapters, structured JSON logging, and `/metrics`.
+- **Planned (Out of Scope):** Live PSP/OMS/social webhooks, distributed Redis rate limiting, PostgreSQL Row-Level Security (RLS), and OIDC/SSO.
+- **Host Note:** Docker & Compose configs (`Dockerfile`, `agent/Dockerfile`, `docker-compose.yml`) are provided but were not runtime-executed on this host because Docker Engine is not installed. PostgreSQL 16 migrations and integration tests were executed directly against a local PostgreSQL 16.15 server.

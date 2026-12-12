@@ -101,3 +101,20 @@ class EvidenceSource(StrEnum):
     COMPANY_RECORD = "company_record"
     SYSTEM_INFERENCE = "system_inference"
     ATTACHMENT_METADATA = "attachment_metadata"
+
+
+class UserRole(StrEnum):
+    """Authenticated API role for RBAC enforcement."""
+
+    SUPPORT_AGENT = "support_agent"
+    SUPPORT_MANAGER = "support_manager"
+    OPS_LEAD = "ops_lead"
+    ADMIN = "admin"
+
+
+class ExternalActionStatus(StrEnum):
+    """Lifecycle status of an external side-effecting adapter execution."""
+
+    EXECUTION_INITIATED = "EXECUTION_INITIATED"
+    EXECUTION_SUCCEEDED = "EXECUTION_SUCCEEDED"
+    EXECUTION_FAILED = "EXECUTION_FAILED"

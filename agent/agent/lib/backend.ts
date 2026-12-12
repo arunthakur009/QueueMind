@@ -1,12 +1,60 @@
+import crypto from "node:crypto";
 import { z } from "zod";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
-const REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_SAFE_RETRIES = 2;
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
+
+export class BackendUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BackendUnavailableError";
+  }
+}
+
+export class BackendHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "BackendHttpError";
+    this.status = status;
+  }
+}
+
+export class BackendResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BackendResponseError";
+  }
+}
+
+interface CachedToken {
+  accessToken: string;
+  expiresAtMs: number;
+}
+
+let cachedServiceToken: CachedToken | null = null;
+
+export function resetBackendAuthCache(): void {
+  cachedServiceToken = null;
+}
 
 export function getBackendBaseUrl(): string {
   const baseUrl =
     process.env.QUEUEMIND_EVAL_API_URL ?? process.env.QUEUEMIND_API_URL ?? DEFAULT_API_URL;
   return baseUrl.replace(/\/+$/, "");
+}
+
+function getRequestTimeoutMs(): number {
+  const raw = process.env.QUEUEMIND_BACKEND_TIMEOUT_MS;
+  if (!raw) return DEFAULT_TIMEOUT_MS;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 100 || parsed > 60_000) {
+    return DEFAULT_TIMEOUT_MS;
+  }
+  return parsed;
 }
 
 export const CaseSchema = z.object({
@@ -139,15 +187,104 @@ export const QueueSummaryResponseSchema = z.object({
   pending_approvals_count: z.number(),
 });
 
+const AuthTokenResponseSchema = z.object({
+  access_token: z.string(),
+  expires_in: z.number(),
+});
+
+function computeJitterBackoffMs(attempt: number, baseBackoffMs = 150): number {
+  const exp = baseBackoffMs * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * 80);
+  return exp + jitter;
+}
+
+async function resolveBearerToken(
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  correlationId: string,
+): Promise<string | undefined> {
+  const directToken =
+    process.env.QUEUEMIND_EVAL_BACKEND_TOKEN ?? process.env.QUEUEMIND_BACKEND_TOKEN;
+  if (directToken && directToken.trim()) {
+    return directToken.trim();
+  }
+
+  const username = process.env.QUEUEMIND_BACKEND_USERNAME?.trim();
+  const password = process.env.QUEUEMIND_BACKEND_PASSWORD;
+  if (!username || !password) {
+    return undefined;
+  }
+
+  if (cachedServiceToken && cachedServiceToken.expiresAtMs - 10_000 > Date.now()) {
+    return cachedServiceToken.accessToken;
+  }
+
+  const tokenUrl = new URL(`${getBackendBaseUrl()}/auth/token`);
+  let response: Response;
+  try {
+    response = await fetchImpl(tokenUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Correlation-ID": correlationId,
+      },
+      body: JSON.stringify({ username, password }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new BackendUnavailableError(
+      `Unable to authenticate against QueueMind backend at ${tokenUrl.origin}: ${message}`,
+    );
+  }
+
+  if (!response.ok) {
+    throw new BackendHttpError(
+      response.status,
+      `QueueMind service authentication failed (${response.status}). Check backend credentials.`,
+    );
+  }
+
+  const json = await response.json();
+  const parsed = AuthTokenResponseSchema.parse(json);
+  cachedServiceToken = {
+    accessToken: parsed.access_token,
+    expiresAtMs: Date.now() + parsed.expires_in * 1000,
+  };
+  return cachedServiceToken.accessToken;
+}
+
+export interface CallBackendOptions {
+  method?: "GET" | "POST";
+  query?: Record<string, string | undefined>;
+  body?: unknown;
+  idempotencyKey?: string;
+  /**
+   * Retries are enabled by default ONLY for safe GET requests. Non-idempotent
+   * POST calls (such as approval creation) never retry unless explicitly opted in.
+   */
+  retryable?: boolean;
+  maxRetries?: number;
+  timeoutMs?: number;
+  correlationId?: string;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
 export async function callBackend<T>(
   path: string,
   schema: z.ZodType<T>,
-  options: {
-    method?: "GET" | "POST";
-    query?: Record<string, string | undefined>;
-    body?: unknown;
-  } = {},
+  options: CallBackendOptions = {},
 ): Promise<T> {
+  const method = options.method ?? "GET";
+  const retryable = options.retryable ?? method === "GET";
+  const maxRetries = retryable ? Math.min(options.maxRetries ?? MAX_SAFE_RETRIES, 3) : 0;
+  const timeoutMs = options.timeoutMs ?? getRequestTimeoutMs();
+  const correlationId = options.correlationId ?? crypto.randomUUID();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleepImpl =
+    options.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+
   const url = new URL(`${getBackendBaseUrl()}${path}`);
   if (options.query) {
     for (const [k, v] of Object.entries(options.query)) {
@@ -157,30 +294,83 @@ export async function callBackend<T>(
     }
   }
 
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: options.method ?? "GET",
-      headers: options.body ? { "Content-Type": "application/json" } : undefined,
-      body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Failed to reach QueueMind backend at ${url.origin}: ${message}`);
+  let refreshedTokenOn401 = false;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const token = await resolveBearerToken(fetchImpl, timeoutMs, correlationId);
+    const headers: Record<string, string> = {
+      "X-Correlation-ID": correlationId,
+    };
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (options.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      if (attempt < maxRetries) {
+        await sleepImpl(computeJitterBackoffMs(attempt));
+        continue;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      throw new BackendUnavailableError(
+        `Failed to reach QueueMind backend at ${url.origin} (${correlationId}): ${message}. Do not fabricate case details; report backend unavailability.`,
+      );
+    }
+
+    if (
+      response.status === 401 &&
+      !refreshedTokenOn401 &&
+      process.env.QUEUEMIND_BACKEND_USERNAME &&
+      process.env.QUEUEMIND_BACKEND_PASSWORD
+    ) {
+      refreshedTokenOn401 = true;
+      cachedServiceToken = null;
+      continue;
+    }
+
+    const text = await response.text();
+    if (!response.ok) {
+      if (RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxRetries) {
+        await sleepImpl(computeJitterBackoffMs(attempt));
+        continue;
+      }
+      throw new BackendHttpError(
+        response.status,
+        `QueueMind backend error (${response.status} ${path}, correlation_id=${correlationId}): ${text}`,
+      );
+    }
+
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new BackendResponseError(
+        `QueueMind backend returned malformed non-JSON response for ${path} (correlation_id=${correlationId}).`,
+      );
+    }
+
+    try {
+      return schema.parse(json);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BackendResponseError(
+        `QueueMind backend response failed schema validation for ${path}: ${msg}`,
+      );
+    }
   }
 
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`QueueMind backend error (${response.status} ${path}): ${text}`);
-  }
-
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`QueueMind backend returned non-JSON response for ${path}`);
-  }
-
-  return schema.parse(json);
+  throw new BackendUnavailableError(`Exhausted retries contacting QueueMind backend at ${path}.`);
 }

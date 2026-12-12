@@ -11,6 +11,7 @@ from queuemind.intelligence.rules import (
     CATEGORY_RULES,
     SENTIMENT_RULES,
     SIMPLE_TROUBLESHOOTING_RULES,
+    find_category_matches,
     find_matches,
 )
 
@@ -56,8 +57,8 @@ def _classify_single_text(
 
     hits: dict[CaseCategory, list[tuple[str, EvidenceSource]]] = {}
 
-    for cat, rules in CATEGORY_RULES.items():
-        matched = find_matches(text, rules)
+    for cat in CATEGORY_RULES:
+        matched = find_category_matches(text, cat)
         if matched:
             hits[cat] = [(label, EvidenceSource.CUSTOMER_MESSAGE) for label in matched]
 

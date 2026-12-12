@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
@@ -32,8 +33,11 @@ export default defineTool({
       `Approve creating a ${input.actionType} approval request for case ${input.caseId}?`,
   },
   async execute({ caseId, actionType, proposedAction, requestedBy }) {
+    const idempotencyKey = `approval-${crypto.randomUUID()}`;
     return await callBackend(`/cases/${encodeURIComponent(caseId)}/approvals`, ApprovalSchema, {
       method: "POST",
+      idempotencyKey,
+      retryable: false,
       body: {
         action_type: actionType,
         proposed_action: proposedAction,
