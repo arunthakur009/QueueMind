@@ -76,3 +76,28 @@ class ActorType(StrEnum):
     HUMAN = "HUMAN"
     AGENT = "AGENT"
     SEED = "SEED"
+
+
+class RiskType(StrEnum):
+    """Structured risk signals detected independently of complaint category."""
+
+    ELECTRICAL_HAZARD = "ELECTRICAL_HAZARD"
+    FIRE_HAZARD = "FIRE_HAZARD"
+    PHYSICAL_INJURY = "PHYSICAL_INJURY"
+    PRODUCT_SAFETY = "PRODUCT_SAFETY"
+    LEGAL_EXPOSURE = "LEGAL_EXPOSURE"
+    SUSPECTED_FRAUD = "SUSPECTED_FRAUD"
+    FINANCIAL_DISPUTE = "FINANCIAL_DISPUTE"
+    PUBLIC_REPUTATION = "PUBLIC_REPUTATION"
+    REPEATED_UNRESOLVED_COMPLAINT = "REPEATED_UNRESOLVED_COMPLAINT"
+    DELIVERY_DELAY = "DELIVERY_DELAY"
+    PRODUCT_FAILURE = "PRODUCT_FAILURE"
+
+
+class EvidenceSource(StrEnum):
+    """Origin of a piece of assessment evidence."""
+
+    CUSTOMER_MESSAGE = "customer_message"
+    COMPANY_RECORD = "company_record"
+    SYSTEM_INFERENCE = "system_inference"
+    ATTACHMENT_METADATA = "attachment_metadata"
