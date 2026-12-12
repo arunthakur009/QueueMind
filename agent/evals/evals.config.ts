@@ -53,10 +53,36 @@ export default defineEvalConfig({
 
     const dbPath = path.join(os.tmpdir(), `queuemind_eve_eval_${Date.now()}.db`);
     const dbUrl = `sqlite:///${dbPath}`;
-    const env = { ...process.env, QUEUEMIND_DATABASE_URL: dbUrl };
+    const evalAuthSecret = `eval-secret-${Date.now()}-0123456789abcdef0123456789`;
+    const evalServicePassword = `eval-pass-${Date.now()}-987654321`;
+    const env = {
+      ...process.env,
+      QUEUEMIND_ENV: "test",
+      QUEUEMIND_DATABASE_URL: dbUrl,
+      QUEUEMIND_AUTH_SECRET: evalAuthSecret,
+      QUEUEMIND_RATE_LIMIT_REQUESTS: "2000",
+      QUEUEMIND_AUTH_RATE_LIMIT_REQUESTS: "200",
+      QUEUEMIND_EVAL_SERVICE_PASS: evalServicePassword,
+    };
 
     execFileSync(pythonBin, ["-m", "scripts.init_db"], { cwd: repoRoot, env, stdio: "pipe" });
     execFileSync(pythonBin, ["-m", "scripts.seed"], { cwd: repoRoot, env, stdio: "pipe" });
+    execFileSync(
+      pythonBin,
+      [
+        "-m",
+        "scripts.create_user",
+        "--username",
+        "eve-eval-agent",
+        "--display-name",
+        "Eve Eval Service Account",
+        "--role",
+        "support_agent",
+        "--password-env",
+        "QUEUEMIND_EVAL_SERVICE_PASS",
+      ],
+      { cwd: repoRoot, env, stdio: "pipe" },
+    );
 
     const port = await getFreePort();
     const apiUrl = `http://127.0.0.1:${port}`;
@@ -68,15 +94,33 @@ export default defineEvalConfig({
 
     await waitForHealth(apiUrl);
 
+    const tokenRes = await fetch(`${apiUrl}/auth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "eve-eval-agent",
+        password: evalServicePassword,
+      }),
+    });
+    if (!tokenRes.ok) {
+      throw new Error(`Failed to authenticate eval service account: ${tokenRes.status}`);
+    }
+    const tokenJson = (await tokenRes.json()) as { access_token: string };
+    const authToken = tokenJson.access_token;
+
     // Run deterministic assessment across all 7 seeded cases via the real API
     for (let i = 1; i <= 7; i += 1) {
-      const res = await fetch(`${apiUrl}/cases/CASE-000${i}/assess`, { method: "POST" });
+      const res = await fetch(`${apiUrl}/cases/CASE-000${i}/assess`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       if (!res.ok) {
         throw new Error(`Failed to assess CASE-000${i} during eval setup: ${res.status}`);
       }
     }
 
     process.env.QUEUEMIND_EVAL_API_URL = apiUrl;
+    process.env.QUEUEMIND_EVAL_BACKEND_TOKEN = authToken;
     if (
       process.env.QUEUEMIND_EVAL_LIVE !== "1" &&
       (process.env.QUEUEMIND_USE_MOCK_MODEL === "1" ||
@@ -91,6 +135,7 @@ export default defineEvalConfig({
   },
   async teardown(context) {
     delete process.env.QUEUEMIND_EVAL_API_URL;
+    delete process.env.QUEUEMIND_EVAL_BACKEND_TOKEN;
     delete process.env.QUEUEMIND_EVAL_USE_MOCK_MODEL;
     if (context?.backendProc && !context.backendProc.killed) {
       context.backendProc.kill("SIGTERM");

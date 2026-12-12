@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.x ORM models for QueueMind."""
+"""SQLAlchemy 2.x ORM models for QueueMind (multi-tenant & production hardened)."""
 
 import uuid
 from datetime import datetime
@@ -11,6 +11,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -18,15 +19,17 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from queuemind.db.base import Base, UTCDateTime, utc_now
+from queuemind.db.base import DEFAULT_TENANT_ID, Base, UTCDateTime, utc_now
 from queuemind.enums import (
     ActorType,
     ApprovalStatus,
     CaseCategory,
     CaseStatus,
     Channel,
+    ExternalActionStatus,
     Priority,
     RelationshipType,
+    UserRole,
 )
 
 
@@ -35,12 +38,55 @@ def _enum_col(enum_cls: type) -> Enum:
     return Enum(enum_cls, native_enum=False, length=50)
 
 
+class Tenant(Base):
+    """An organization/tenant boundary owning isolated complaint data."""
+
+    __tablename__ = "tenants"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+
+
+class User(Base):
+    """An authenticated operator or service account scoped to a Tenant."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "username", name="uq_users_tenant_username"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[UserRole] = mapped_column(_enum_col(UserRole), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+
+
 class Customer(Base):
     """A person or organisation submitting complaints."""
 
     __tablename__ = "customers"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -62,11 +108,21 @@ class CustomerIdentity(Base):
     __tablename__ = "customer_identities"
     __table_args__ = (
         UniqueConstraint(
-            "channel", "external_identifier", name="uq_customer_identity_channel_ext"
+            "tenant_id",
+            "channel",
+            "external_identifier",
+            name="uq_customer_identity_channel_ext",
         ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     customer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("customers.id", ondelete="CASCADE"),
@@ -87,12 +143,22 @@ class ComplaintMessage(Base):
     __tablename__ = "complaint_messages"
     __table_args__ = (
         UniqueConstraint(
-            "channel", "external_message_id", name="uq_complaint_channel_external_id"
+            "tenant_id",
+            "channel",
+            "external_message_id",
+            name="uq_complaint_channel_external_id",
         ),
         Index("ix_complaint_messages_channel_received_at", "channel", "received_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     channel: Mapped[Channel] = mapped_column(_enum_col(Channel), nullable=False, index=True)
     external_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     customer_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -122,11 +188,20 @@ class Case(Base):
     """A consolidated support issue that can contain multiple complaint messages."""
 
     __tablename__ = "cases"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "case_reference", name="uq_cases_tenant_case_reference"),
+        Index("ix_cases_tenant_priority_status", "tenant_id", "priority", "status"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    case_reference: Mapped[str] = mapped_column(
-        String(64), nullable=False, unique=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
     )
+    case_reference: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     customer_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("customers.id", ondelete="SET NULL"),
@@ -135,7 +210,9 @@ class Case(Base):
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    category: Mapped[CaseCategory] = mapped_column(_enum_col(CaseCategory), nullable=False)
+    category: Mapped[CaseCategory] = mapped_column(
+        _enum_col(CaseCategory), nullable=False, index=True
+    )
     status: Mapped[CaseStatus] = mapped_column(
         _enum_col(CaseStatus), nullable=False, default=CaseStatus.NEW, index=True
     )
@@ -150,7 +227,9 @@ class Case(Base):
     first_received_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     last_received_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utc_now, index=True
+    )
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, nullable=False, default=utc_now, onupdate=utc_now
     )
@@ -200,6 +279,13 @@ class RiskAssessment(Base):
     __tablename__ = "risk_assessments"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     case_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("cases.id", ondelete="CASCADE"),
@@ -223,8 +309,18 @@ class Approval(Base):
     """Human-in-the-loop approval record for a proposed case action."""
 
     __tablename__ = "approvals"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_approvals_tenant_idempotency"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     case_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("cases.id", ondelete="CASCADE"),
@@ -233,6 +329,7 @@ class Approval(Base):
     )
     action_type: Mapped[str] = mapped_column(String(128), nullable=False)
     proposed_action: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[ApprovalStatus] = mapped_column(
         _enum_col(ApprovalStatus), nullable=False, default=ApprovalStatus.PENDING, index=True
     )
@@ -246,11 +343,21 @@ class Approval(Base):
 
 
 class AuditLog(Base):
-    """Immutable audit trail for important system and human actions."""
+    """Tamper-evident, append-only audit trail for system and human actions."""
 
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_tenant_seq", "tenant_id", "sequence_number"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
     case_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("cases.id", ondelete="SET NULL"),
@@ -259,8 +366,60 @@ class AuditLog(Base):
     )
     actor_type: Mapped[ActorType] = mapped_column(_enum_col(ActorType), nullable=False)
     actor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    action: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    target_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    target_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+    sequence_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    record_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utc_now, index=True
+    )
 
     case: Mapped["Case | None"] = relationship(back_populates="audit_logs")
+
+
+class ExternalActionExecution(Base):
+    """Tracks external side-effect executions strictly gated behind an APPROVED Approval."""
+
+    __tablename__ = "external_action_executions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_external_exec_tenant_idempotency"
+        ),
+        UniqueConstraint("approval_id", name="uq_external_exec_one_per_approval"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("approvals.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    adapter_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    action_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[ExternalActionStatus] = mapped_column(
+        _enum_col(ExternalActionStatus), nullable=False, index=True
+    )
+    initiated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    response_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

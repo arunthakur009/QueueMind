@@ -38,7 +38,7 @@ SAFETY_RISK_RULES: dict[RiskType, tuple[PatternRule, ...]] = {
         _r(r"\boverheat(?:ing|ed)?\b", "overheating"),
         _r(r"\bmelt(?:ed|ing)\b", "melting"),
         _r(r"\bjalne\s+ki\s+(?:badboo|smell)\b", "jalne ki badboo"),
-        _r(r"\bdhua\b", "dhua (smoke)"),
+        _r(r"\bdhua\b|\baag\s+lag(?:i|ne)?\b", "dhua/aag (Hinglish smoke/fire)"),
     ),
     RiskType.PHYSICAL_INJURY: (
         _r(r"\binjur(?:y|ed|ies)\b", "physical injury"),
@@ -103,25 +103,57 @@ CATEGORY_RULES: dict[CaseCategory, tuple[PatternRule, ...]] = {
     CaseCategory.CANCELLATION: (
         _r(r"\bcancel\s+(?:the|my)?\s*order\b", "cancel order"),
         _r(r"\bcancellation\b", "cancellation"),
-        _r(r"\border\s+cancel\b", "order cancel"),
+        _r(r"\border\s+cancel(?:\s+(?:kar|karna|kardo|karo))?\b", "order cancel"),
     ),
     CaseCategory.REFUND: (
         _r(r"\brefund\b", "refund"),
         _r(r"\bmoney\s+back\b|\breimburs(?:e|ement)\b", "money back"),
-        _r(r"\bpaise\s+wapas\b", "paise wapas (Hinglish)"),
+        _r(
+            r"\bpaise\s+wapas\b|\bpaise\s+(?:abhi\s+tak\s+)?nahi\s+aaye\b",
+            "paise wapas (Hinglish)",
+        ),
         _r(r"\bamount\s+(?:not\s+)?credited\b", "refund credit"),
     ),
     CaseCategory.DELIVERY: (
-        _r(r"\bnot\s+delivered\b|\bstill\s+not\s+delivered\b", "not delivered"),
-        _r(r"\bnever\s+arrived\b|\bdelivery\s+delay\b|\blate\s+delivery\b", "delivery delay"),
-        _r(r"\bdelayed\b.*\border\b|\border\b.*\bdelayed\b", "order delayed"),
-        _r(r"\bshipping\b|\btracking\b|\bdispatch(?:ed)?\b", "shipping/tracking"),
+        _r(r"\bnot\s+delivered\b|\bstill\s+not\s+delivered\b|\bundelivered\b", "not delivered"),
+        _r(r"\bdelivery\s+delay\b|\blate\s+delivery\b|\bdelayed\s+delivery\b", "delivery delay"),
+        _r(
+            r"\b(?:delivery|order|package|shipment|parcel)(?:\s+#?[A-Za-z0-9-]+)?\s+(?:is|was|has\s+been|looks|seems|arrived|delivered)?\s*(?:\d+\s+(?:day|days|week|weeks|hour|hours)\s+)?late\b",
+            "delivery late",
+        ),
+        _r(
+            r"\b(?:delayed|overdue)\b.*\b(?:order|delivery|package|shipment|parcel)\b|\b(?:order|delivery|package|shipment|parcel)\b.*\b(?:delayed|overdue)\b",
+            "order delayed",
+        ),
+        _r(
+            r"\b(?:order|package|parcel|delivery)\s+(?:never\s+arrived|has\s+not\s+arrived|hasn't\s+arrived|did\s+not\s+arrive|didn't\s+arrive)\b",
+            "package never arrived",
+        ),
+        _r(
+            r"\b(?:shipping|delivery|courier|tracking)\s+(?:issue|problem|delay|delayed|stuck|stopped\s+updating|not\s+updating)\b",
+            "shipping/tracking issue",
+        ),
+        _r(
+            r"\b(?:not|still\s+not|yet\s+to\s+be|hasn't|has\s+not)\s+dispatch(?:ed)?\b|\bdispatch\s+delay(?:ed)?\b|\bdelay\s+in\s+dispatch\b",
+            "dispatch delay",
+        ),
+        _r(
+            r"\b(?:taking\s+\d+\s+(?:day|days|week|weeks)|still\s+waiting)\b.*\b(?:shipping|delivery|order|dispatch|parcel)\b|\b(?:shipping|delivery|order|dispatch|parcel)\b.*\b(?:taking\s+\d+\s+(?:day|days|week|weeks)|still\s+waiting)\b",
+            "extended wait for shipping/delivery",
+        ),
+        _r(
+            r"\b(?:order|parcel|delivery|samaan)\b.*\b(?:abhi\s+tak\s+nahi\s+aaya|nahi\s+mila|late\s+hai|delay\s+hai|kab\s+aayega)\b",
+            "delivery delay (Hinglish)",
+        ),
     ),
     CaseCategory.PRODUCT_DEFECT: (
         _r(r"\bstopped\s+(?:working|in\s+\d+)\b", "stopped working"),
         _r(r"\bdefective\b|\bfaulty\b|\bmalfunction(?:ing)?\b", "defective product"),
-        _r(r"\bbroken\b|\bdamaged\b", "broken/damaged"),
-        _r(r"\bnot\s+working\b|\bkaam\s+nahi\s+kar\s+raha\b|\bkharab\b", "not working"),
+        _r(r"\bbroken\b|\bdamaged\b|\btoot\s+gaya\b|\btuta\s+hua\b", "broken/damaged"),
+        _r(
+            r"\bnot\s+working\b|\bkaam\s+nahi\s+kar\s+raha\b|\bkaam\s+band\b|\bkharab\b",
+            "not working",
+        ),
     ),
     CaseCategory.INSTALLATION: (
         _r(r"\binstallation\b|\binstaller\b|\bfitting\b|\btechnician\b", "installation"),
@@ -142,6 +174,17 @@ SENTIMENT_RULES: tuple[PatternRule, ...] = (
 )
 
 
+_GENERIC_NEVER_ARRIVED = _r(r"\bnever\s+arrived\b", "delivery delay")
+_FINANCIAL_ARRIVAL_CONTEXT = re.compile(
+    r"\b(?:refund|money|amount|bank|account|upi|card|wallet|credit(?:ed)?)\b",
+    re.IGNORECASE,
+)
+_PHYSICAL_DELIVERY_CONTEXT = re.compile(
+    r"\b(?:package|parcel|courier|shipment|delivery|delivered)\b",
+    re.IGNORECASE,
+)
+
+
 def find_matches(text: str, rules: tuple[PatternRule, ...]) -> list[str]:
     """Return deduplicated labels for all rules matching the given text."""
     if not text:
@@ -151,3 +194,17 @@ def find_matches(text: str, rules: tuple[PatternRule, ...]) -> list[str]:
         if rule.pattern.search(text) and rule.label not in seen:
             seen.append(rule.label)
     return seen
+
+
+def find_category_matches(text: str, category: CaseCategory) -> list[str]:
+    """Context-aware category matching that separates physical delivery from refund delays."""
+    matches = find_matches(text, CATEGORY_RULES.get(category, ()))
+    if category == CaseCategory.DELIVERY and text:
+        if _GENERIC_NEVER_ARRIVED.pattern.search(text):
+            has_financial_ctx = bool(_FINANCIAL_ARRIVAL_CONTEXT.search(text))
+            has_physical_ctx = bool(_PHYSICAL_DELIVERY_CONTEXT.search(text))
+            if (not has_financial_ctx or has_physical_ctx) and (
+                _GENERIC_NEVER_ARRIVED.label not in matches
+            ):
+                matches.append(_GENERIC_NEVER_ARRIVED.label)
+    return matches

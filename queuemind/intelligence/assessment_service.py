@@ -6,8 +6,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from queuemind.audit import record_audit_event
 from queuemind.db.base import utc_now
-from queuemind.db.models import AuditLog, Case, CaseMessage, RiskAssessment
+from queuemind.db.models import Case, CaseMessage, RiskAssessment
 from queuemind.enums import ActorType
 from queuemind.intelligence.classifier import classify_complaint
 from queuemind.intelligence.constants import (
@@ -111,6 +112,7 @@ def assess_case(
         return latest_assessment
 
     assessment = RiskAssessment(
+        tenant_id=case.tenant_id,
         case_id=case.id,
         priority=result.priority,
         risk_score=result.risk_score,
@@ -124,20 +126,22 @@ def assess_case(
     )
     session.add(assessment)
 
-    session.add(
-        AuditLog(
-            case_id=case.id,
-            actor_type=ActorType.SYSTEM,
-            actor_id="intelligence.assessment_service",
-            action="CASE_ASSESSED",
-            details={
-                "category": result.category.value,
-                "priority": result.priority.value,
-                "risk_score": result.risk_score,
-                "applied_override": result.applied_override,
-                "requires_human_review": result.requires_human_review,
-            },
-        )
+    record_audit_event(
+        session,
+        tenant_id=case.tenant_id,
+        case_id=case.id,
+        actor_type=ActorType.SYSTEM,
+        actor_id="intelligence.assessment_service",
+        action="CASE_ASSESSED",
+        target_type="case",
+        target_id=case.case_reference,
+        details={
+            "category": result.category.value,
+            "priority": result.priority.value,
+            "risk_score": result.risk_score,
+            "applied_override": result.applied_override,
+            "requires_human_review": result.requires_human_review,
+        },
     )
 
     session.commit()

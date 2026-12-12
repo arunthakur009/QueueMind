@@ -13,7 +13,7 @@ export default defineTool({
     return await callBackend(
       `/cases/${encodeURIComponent(caseId)}/assess`,
       AssessCaseResponseSchema,
-      { method: "POST" },
+      { method: "POST", retryable: true },
     );
   },
 });

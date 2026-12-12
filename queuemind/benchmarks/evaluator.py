@@ -55,6 +55,7 @@ class BenchmarkMetrics:
     legal_recall: float
     fraud_recall: float
     escalation_accuracy: float
+    per_category_metrics: dict[str, dict[str, float | int]] = field(default_factory=dict)
     category_confusion: dict[str, dict[str, int]] = field(default_factory=dict)
     priority_confusion: dict[str, dict[str, int]] = field(default_factory=dict)
     false_positives: list[dict[str, Any]] = field(default_factory=list)
@@ -182,6 +183,38 @@ def evaluate_scenarios(
         1 for o in outcomes if o.expected_escalation == o.predicted_escalation
     )
 
+    per_category_metrics: dict[str, dict[str, float | int]] = {}
+    all_cats = sorted(
+        {o.expected_category.value for o in outcomes}
+        | {o.predicted_category.value for o in outcomes}
+    )
+    for cat in all_cats:
+        tp = sum(
+            1
+            for o in outcomes
+            if o.expected_category.value == cat and o.predicted_category.value == cat
+        )
+        fp = sum(
+            1
+            for o in outcomes
+            if o.expected_category.value != cat and o.predicted_category.value == cat
+        )
+        fn = sum(
+            1
+            for o in outcomes
+            if o.expected_category.value == cat and o.predicted_category.value != cat
+        )
+        precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
+        recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
+        per_category_metrics[cat] = {
+            "support": tp + fn,
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "precision": precision,
+            "recall": recall,
+        }
+
     return BenchmarkMetrics(
         total_cases=total,
         category_correct=cat_correct,
@@ -192,6 +225,7 @@ def evaluate_scenarios(
         legal_recall=_compute_group_recall(outcomes, frozenset({RiskType.LEGAL_EXPOSURE})),
         fraud_recall=_compute_group_recall(outcomes, frozenset({RiskType.SUSPECTED_FRAUD})),
         escalation_accuracy=round(esc_correct / total, 4) if total else 0.0,
+        per_category_metrics=per_category_metrics,
         category_confusion={k: dict(v) for k, v in sorted(cat_confusion.items())},
         priority_confusion={k: dict(v) for k, v in sorted(prio_confusion.items())},
         false_positives=false_positives,

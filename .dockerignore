@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+.env.local
+*.db
+*.db-journal
+__pycache__
+.pytest_cache
+.ruff_cache
+agent/node_modules
+agent/.env.local
+agent/.eve

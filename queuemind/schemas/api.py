@@ -2,10 +2,16 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from queuemind.enums import CaseCategory, RelationshipType
+from queuemind.enums import (
+    CaseCategory,
+    ExternalActionStatus,
+    RelationshipType,
+    UserRole,
+)
 from queuemind.schemas.case import CaseRead
 from queuemind.schemas.complaint import ComplaintMessageRead
 from queuemind.schemas.customer import CustomerRead
@@ -14,11 +20,76 @@ from queuemind.schemas.risk import RiskAssessmentRead, ScoreBreakdown
 
 
 class HealthResponse(BaseModel):
-    """Health check response."""
+    """Liveness health check response."""
 
     status: str
     service: str
     database_connected: bool
+
+
+class ReadyResponse(BaseModel):
+    """Readiness probe response verifying configuration and database connectivity."""
+
+    status: str
+    service: str
+    env: str
+    database_connected: bool
+    checks: dict[str, str] = Field(default_factory=dict)
+
+
+class UserRead(BaseModel):
+    """Public user metadata (never exposes password hash)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    tenant_id: UUID
+    username: str
+    display_name: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+
+class UserCreateRequest(BaseModel):
+    """Admin-only request body for provisioning a user within the admin's tenant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=2, max_length=128)
+    display_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=8, max_length=256)
+    role: UserRole = UserRole.SUPPORT_AGENT
+
+
+class AuthTokenRequest(BaseModel):
+    """Username and password credential payload for issuing a bearer token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    tenant_slug: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class AuthTokenResponse(BaseModel):
+    """Signed JWT bearer token response."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserRead
+
+
+class PrincipalResponse(BaseModel):
+    """Currently authenticated principal summary."""
+
+    user_id: UUID
+    tenant_id: UUID
+    tenant_slug: str
+    username: str
+    display_name: str
+    role: UserRole
 
 
 class CaseMessageDetail(BaseModel):
@@ -73,6 +144,8 @@ class QueueSummaryResponse(BaseModel):
 class ApprovalRequestCreate(BaseModel):
     """Request body for proposing a consequential action requiring human approval."""
 
+    model_config = ConfigDict(extra="forbid")
+
     action_type: str = Field(min_length=1, max_length=128)
     proposed_action: dict[str, Any] = Field(default_factory=dict)
     requested_by: str = Field(default="queuemind-operations-agent", min_length=1, max_length=128)
@@ -82,7 +155,47 @@ class ApprovalRequestCreate(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     """Request body for recording a human approval or rejection decision."""
 
+    model_config = ConfigDict(extra="forbid")
+
     decision: Literal["APPROVED", "REJECTED"]
-    reviewed_by: str = Field(min_length=1, max_length=128)
+    reviewed_by: str | None = Field(default=None, min_length=1, max_length=128)
     reviewer_role: str | None = Field(default=None, max_length=64)
-    reviewer_comment: str | None = None
+    reviewer_comment: str | None = Field(default=None, max_length=2000)
+
+
+class ExternalActionExecuteRequest(BaseModel):
+    """Optional parameters for triggering an approved external action adapter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timeout_seconds: float = Field(default=5.0, gt=0.0, le=30.0)
+
+
+class ExternalActionExecutionRead(BaseModel):
+    """Read schema for an external action adapter execution attempt."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    tenant_id: UUID
+    case_id: UUID
+    approval_id: UUID
+    adapter_name: str
+    action_type: str
+    idempotency_key: str
+    status: ExternalActionStatus
+    initiated_by: str
+    request_payload: dict[str, Any]
+    response_payload: dict[str, Any]
+    error_message: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    deduplicated: bool = False
+
+
+class AuditVerificationResponse(BaseModel):
+    """Hash-chain audit integrity verification result."""
+
+    valid: bool
+    checked_count: int
+    errors: list[str] = Field(default_factory=list)
