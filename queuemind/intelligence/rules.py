@@ -46,15 +46,60 @@ SAFETY_RISK_RULES: dict[RiskType, tuple[PatternRule, ...]] = {
         _r(r"\bburned\s+(?:my|hand|finger|skin)\b", "burn injury"),
     ),
     RiskType.PRODUCT_SAFETY: (
-        _r(r"\bsafe\s+to\s+use\b|\bis\s+it\s+safe\b|\bunsafe\b", "safety concern"),
+        _r(r"\bunsafe\b", "safety concern"),
         _r(r"\bdangerous\b|\bhazard\b", "dangerous hazard"),
         _r(r"\bexplod(?:e|ed|ing)\b|\bexplosion\b|\bblast\b", "explosion risk"),
     ),
 }
 
+# Co-occurring safety check phrases escalate to PRODUCT_SAFETY only when paired with a hazard;
+# standalone occurrences trigger human investigation without an automatic P0 emergency override.
+CONTEXTUAL_SAFETY_CHECK_RULES: tuple[PatternRule, ...] = (
+    _r(r"\bsafe\s+to\s+use\b|\bis\s+it\s+safe\b", "safety verification question"),
+)
+
+POTENTIAL_SAFETY_INVESTIGATION_RULES: tuple[PatternRule, ...] = (
+    _r(
+        r"\b(?:unusual|strange|weird|abnormal)\s+(?:noise|noises|sound|sounds|vibration|rattl(?:e|ing)|hum(?:ming)?|buzz(?:ing)?)\b",
+        "unusual mechanical noise",
+    ),
+    _r(r"\bsafe\s+to\s+use\b|\bis\s+it\s+safe\b", "safety verification question"),
+)
+
 VULNERABILITY_CONTEXT_RULES: tuple[PatternRule, ...] = (
-    _r(r"\bsmall\s+kids\b|\bchildren\b|\bbaby\b|\binfant\b|\btoddler\b", "children at home"),
-    _r(r"\belderly\b|\bsenior\s+citizen\b", "elderly at home"),
+    _r(
+        r"\bsmall\s+kids\b|\bchildren\b|\bkids\b|\bchild\b|\bbaby\b|\binfant\b|\btoddler\b|\bnewborn\b",
+        "children in household",
+    ),
+    _r(
+        r"\belderly\b|\bsenior\s+citizen\b|\baged\s+parents\b|\bold\s+parents\b",
+        "elderly in household",
+    ),
+    _r(
+        r"\bdisab(?:led|ility)\b|\bwheelchair\b|\bvisually\s+impaired\b|\bpregnant\b",
+        "accessibility or medical vulnerability",
+    ),
+)
+
+INTENT_WITHDRAWAL_RULES: tuple[PatternRule, ...] = (
+    _r(
+        r"\b(?:do\s+not|don't|dont|please\s+do\s+not|no\s+longer\s+(?:want|need)\s+to)\s+cancel\b",
+        "cancellation withdrawn",
+    ),
+    _r(r"\bkeep\s+(?:the|my)\s+order\b|\bignore\s+(?:the\s+)?cancellation\b", "keep order"),
+    _r(r"\b(?:withdrew|withdraw)\s+(?:the\s+)?(?:cancellation|refund)\b", "request withdrawn"),
+    _r(r"\bdo\s+not\s+(?:refund|issue\s+(?:a\s+)?refund)\b|\bdon't\s+refund\b", "refund withdrawn"),
+)
+
+CONFLICTING_INTENT_RULES: tuple[PatternRule, ...] = (
+    _r(
+        r"\breplacement\s+instead\s+of\s+(?:a\s+)?refund\b"
+        r"|\brefund\s+or\s+replacement\b"
+        r"|\breplacement\b.*\b(?:instead\s+of|or|versus|vs\.?|not)\b.*\brefund\b"
+        r"|\brefund\b.*\b(?:instead|actually|or)\b.*\breplacement\b",
+        "conflicting resolution preference",
+    ),
+    _r(r"\bnot\s+sure\s+whether\s+to\s+cancel\b|\bwait,\s+hold\s+on\b", "ambiguous instruction"),
 )
 
 # ---------------------------------------------------------------------------
@@ -145,6 +190,10 @@ CATEGORY_RULES: dict[CaseCategory, tuple[PatternRule, ...]] = {
             r"\b(?:order|parcel|delivery|samaan)\b.*\b(?:abhi\s+tak\s+nahi\s+aaya|nahi\s+mila|late\s+hai|delay\s+hai|kab\s+aayega)\b",
             "delivery delay (Hinglish)",
         ),
+        _r(
+            r"\b(?:delivery\s+(?:update|status)|when\s+will\s+(?:my\s+|the\s+)?(?:order|delivery|package|parcel)\s+arrive|where\s+is\s+(?:my\s+)?order|(?:deliver|ship)\s+(?:my\s+|the\s+)?order)\b",
+            "delivery request",
+        ),
     ),
     CaseCategory.PRODUCT_DEFECT: (
         _r(r"\bstopped\s+(?:working|in\s+\d+)\b", "stopped working"),
@@ -154,6 +203,10 @@ CATEGORY_RULES: dict[CaseCategory, tuple[PatternRule, ...]] = {
             r"\bnot\s+working\b|\bkaam\s+nahi\s+kar\s+raha\b|\bkaam\s+band\b|\bkharab\b",
             "not working",
         ),
+        _r(
+            r"\b(?:unusual|strange|weird|abnormal)\s+(?:noise|noises|sound|sounds|vibration|rattl(?:e|ing))\b",
+            "unusual noise defect",
+        ),
     ),
     CaseCategory.INSTALLATION: (
         _r(r"\binstallation\b|\binstaller\b|\bfitting\b|\btechnician\b", "installation"),
@@ -161,7 +214,10 @@ CATEGORY_RULES: dict[CaseCategory, tuple[PatternRule, ...]] = {
 }
 
 SIMPLE_TROUBLESHOOTING_RULES: tuple[PatternRule, ...] = (
-    _r(r"\bremote\b.*\bbattery\b|\bbattery\b.*\bremote\b|\bbattery\s+daali\b", "remote/battery"),
+    _r(
+        r"\bremote\b.*\bbatter(?:y|ies)\b|\bbatter(?:y|ies)\b.*\bremote\b|\bbattery\s+daali\b",
+        "remote/battery",
+    ),
     _r(r"\bhow\s+to\s+(?:use|setup|pair|reset)\b", "usage/setup help"),
     _r(r"\btroubleshoot\b|\buser\s+manual\b", "troubleshooting"),
 )
@@ -197,8 +253,14 @@ def find_matches(text: str, rules: tuple[PatternRule, ...]) -> list[str]:
 
 
 def find_category_matches(text: str, category: CaseCategory) -> list[str]:
-    """Context-aware category matching that separates physical delivery from refund delays."""
+    """Context-aware category matching separating delivery vs refund delays and negated intent."""
     matches = find_matches(text, CATEGORY_RULES.get(category, ()))
+    if category == CaseCategory.CANCELLATION and matches:
+        if find_matches(text, INTENT_WITHDRAWAL_RULES):
+            return []
+    if category == CaseCategory.REFUND and matches:
+        if _has_negated_refund_only(text):
+            return []
     if category == CaseCategory.DELIVERY and text:
         if _GENERIC_NEVER_ARRIVED.pattern.search(text):
             has_financial_ctx = bool(_FINANCIAL_ARRIVAL_CONTEXT.search(text))
@@ -208,3 +270,17 @@ def find_category_matches(text: str, category: CaseCategory) -> list[str]:
             ):
                 matches.append(_GENERIC_NEVER_ARRIVED.label)
     return matches
+
+
+_AFFIRMATIVE_REFUND = re.compile(
+    r"\b(?:refund\s+me|want\s+(?:a\s+)?refund|need\s+(?:a\s+)?refund|refund\s+(?:is\s+)?(?:pending|not\s+received|hasn't\s+arrived|has\s+not\s+arrived|never\s+arrived)|kindly\s+refund)\b",
+    re.IGNORECASE,
+)
+_NEGATED_REFUND = re.compile(
+    r"\b(?:do\s+not|don't|dont|no\s+need\s+to|no\s+longer\s+need)\s+(?:process\s+|issue\s+|send\s+|give\s+)?(?:a\s+)?refund\b",
+    re.IGNORECASE,
+)
+
+
+def _has_negated_refund_only(text: str) -> bool:
+    return bool(_NEGATED_REFUND.search(text)) and not bool(_AFFIRMATIVE_REFUND.search(text))

@@ -1,8 +1,16 @@
 """Central configuration constants, weights, and thresholds for the Priority Engine."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from queuemind.enums import Channel
+
+
+def as_utc(dt: datetime | None) -> datetime:
+    """Normalize naive datetimes (e.g. SQLite or sentinel fallback) to UTC-aware."""
+    if dt is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 @dataclass(frozen=True)

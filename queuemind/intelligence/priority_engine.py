@@ -43,7 +43,9 @@ def _compute_factors(
     risks = set(risk_result.risk_types)
 
     # 1. Risk Severity (0-100)
-    if RiskType.PRODUCT_FAILURE in risks:
+    if risk_result.potential_safety_concern:
+        risk_severity = 75.0
+    elif RiskType.PRODUCT_FAILURE in risks:
         risk_severity = 75.0
     elif RiskType.FINANCIAL_DISPUTE in risks or RiskType.DELIVERY_DELAY in risks:
         risk_severity = 45.0
@@ -55,7 +57,9 @@ def _compute_factors(
         risk_severity = 15.0
 
     # 2. Customer Impact (0-100)
-    if RiskType.PRODUCT_FAILURE in risks:
+    if risk_result.potential_safety_concern:
+        customer_impact = 70.0
+    elif RiskType.PRODUCT_FAILURE in risks:
         customer_impact = 70.0
     elif RiskType.FINANCIAL_DISPUTE in risks or category in (
         CaseCategory.REFUND,
@@ -66,10 +70,14 @@ def _compute_factors(
     else:
         customer_impact = 20.0
 
+    # Household vulnerability adjusts impact moderately without manufacturing P0
+    if risk_result.vulnerability_indicators:
+        customer_impact = min(100.0, customer_impact + 10.0)
+
     # 3. Time Sensitivity (0-100)
     if category in (CaseCategory.CANCELLATION, CaseCategory.DELIVERY, CaseCategory.REFUND):
         time_sensitivity = 55.0
-    elif RiskType.PRODUCT_FAILURE in risks:
+    elif risk_result.potential_safety_concern or RiskType.PRODUCT_FAILURE in risks:
         time_sensitivity = 50.0
     else:
         time_sensitivity = 15.0

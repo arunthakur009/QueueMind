@@ -16,8 +16,10 @@ from queuemind.intelligence.constants import (
     DEFAULT_WEIGHTS,
     PriorityThresholds,
     ScoringWeights,
+    as_utc,
 )
 from queuemind.intelligence.decision_explainer import build_explanation
+from queuemind.intelligence.intent_guard import supersede_stale_pending_approvals
 from queuemind.intelligence.priority_engine import calculate_priority
 from queuemind.intelligence.risk_detector import detect_risks
 from queuemind.schemas.risk import CaseAssessmentResult
@@ -36,7 +38,7 @@ def evaluate_case_messages(
     """Run the pure deterministic intelligence pipeline on a Case and its linked messages."""
     ordered_links = sorted(
         case.case_messages,
-        key=lambda link: (link.message.received_at, link.linked_at),
+        key=lambda link: (as_utc(link.message.received_at), as_utc(link.linked_at)),
     )
     messages = [link.message for link in ordered_links]
 
@@ -63,6 +65,8 @@ def assess_case(
     assessed_at: datetime | None = None,
     weights: ScoringWeights = DEFAULT_WEIGHTS,
     thresholds: PriorityThresholds = DEFAULT_THRESHOLDS,
+    supersede_stale_approvals: bool = True,
+    auto_commit: bool = True,
 ) -> RiskAssessment:
     """Assess a consolidated case, persist RiskAssessment, and update case metadata.
 
@@ -86,12 +90,22 @@ def assess_case(
 
     ordered_links = sorted(
         case.case_messages,
-        key=lambda link: (link.message.received_at, link.linked_at),
+        key=lambda link: (as_utc(link.message.received_at), as_utc(link.linked_at)),
     )
     if ordered_links:
         latest_raw = (ordered_links[-1].message.raw_text or "").strip()
         if latest_raw:
             case.latest_customer_request = latest_raw
+        if supersede_stale_approvals:
+            post_class = classify_complaint([link.message for link in ordered_links])
+            supersede_stale_pending_approvals(
+                session,
+                case=case,
+                classification_category=post_class.category,
+                intent_withdrawn=post_class.intent_withdrawn,
+                conflicting_intent=post_class.conflicting_intent,
+                actor_id="intelligence.assessment_service",
+            )
 
     # Check if latest persisted assessment is already identical
     latest_assessment = session.scalar(
@@ -108,7 +122,10 @@ def assess_case(
         and latest_assessment.requires_human_review == result.requires_human_review
         and latest_assessment.explanation == result.explanation
     ):
-        session.commit()
+        if auto_commit:
+            session.commit()
+        else:
+            session.flush()
         return latest_assessment
 
     assessment = RiskAssessment(
@@ -144,7 +161,10 @@ def assess_case(
         },
     )
 
-    session.commit()
+    if auto_commit:
+        session.commit()
+    else:
+        session.flush()
     session.refresh(assessment)
     return assessment
 

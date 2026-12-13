@@ -45,6 +45,10 @@ from queuemind.intelligence.assessment_service import (
     assess_case,
     evaluate_case_messages,
 )
+from queuemind.intelligence.intent_guard import (
+    as_utc,
+    evaluate_fulfillment_action_guard,
+)
 from queuemind.observability import (
     configure_logging,
     get_logger,
@@ -1279,7 +1283,37 @@ def create_app() -> FastAPI:
                     )
                 return ApprovalRead.model_validate(existing)
 
+        allowed, block_code, block_reason = evaluate_fulfillment_action_guard(
+            case, payload.action_type
+        )
+        if not allowed:
+            record_audit_event(
+                session,
+                tenant_id=principal.tenant_id,
+                case_id=case.id,
+                actor_type=ActorType.SYSTEM,
+                actor_id="api.intent_guard",
+                action="APPROVAL_BLOCKED_STALE_INTENT",
+                target_type="case",
+                target_id=case.case_reference,
+                details={
+                    "action_type": payload.action_type,
+                    "block_code": block_code,
+                    "reason": block_reason,
+                    "requested_by_username": principal.username,
+                },
+            )
+            session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=block_reason or "Customer intent no longer supports this action.",
+            )
+
         proposed_action = dict(payload.proposed_action)
+        if case.latest_customer_request and "based_on_latest_request" not in proposed_action:
+            proposed_action["based_on_latest_request"] = case.latest_customer_request
+        if case.last_received_at is not None and "based_on_last_received_at" not in proposed_action:
+            proposed_action["based_on_last_received_at"] = as_utc(case.last_received_at).isoformat()
         if payload.expires_at is not None:
             exp_utc = (
                 payload.expires_at.replace(tzinfo=UTC)
