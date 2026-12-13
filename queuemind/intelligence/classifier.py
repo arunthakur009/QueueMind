@@ -7,8 +7,11 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from queuemind.enums import CaseCategory, Channel, EvidenceSource
+from queuemind.intelligence.constants import as_utc
 from queuemind.intelligence.rules import (
     CATEGORY_RULES,
+    CONFLICTING_INTENT_RULES,
+    INTENT_WITHDRAWAL_RULES,
     SENTIMENT_RULES,
     SIMPLE_TROUBLESHOOTING_RULES,
     find_category_matches,
@@ -36,6 +39,9 @@ class ClassificationResult:
     evidence: list[dict[str, Any]] = field(default_factory=list)
     sentiment_markers: list[str] = field(default_factory=list)
     latest_customer_request: str | None = None
+    previous_requests: list[str] = field(default_factory=list)
+    intent_withdrawn: bool = False
+    conflicting_intent: bool = False
 
 
 def _get_message_text(msg: Any) -> str:
@@ -115,7 +121,7 @@ def classify_complaint(messages: Sequence[Any]) -> ClassificationResult:
     """
     ordered = sorted(
         messages,
-        key=lambda m: getattr(m, "received_at", datetime.min),
+        key=lambda m: as_utc(getattr(m, "received_at", None)),
     )
 
     non_empty = [m for m in ordered if _get_message_text(m) or _get_attachments(m)]
@@ -145,6 +151,14 @@ def classify_complaint(messages: Sequence[Any]) -> ClassificationResult:
             if marker not in all_sentiment:
                 all_sentiment.append(marker)
 
+    previous_requests = [_get_message_text(m) for m in non_empty[:-1] if _get_message_text(m)]
+    latest_withdrawn = bool(find_matches(latest_text, INTENT_WITHDRAWAL_RULES))
+    latest_conflict_phrase = bool(find_matches(latest_text, CONFLICTING_INTENT_RULES))
+    prior_had_cancel_or_refund = any(
+        cat in (CaseCategory.CANCELLATION, CaseCategory.REFUND)
+        for _, cat, _, _ in per_msg_results[:-1]
+    )
+
     # High-priority categories (safety, legal, fraud) across any message win
     selected_cat: CaseCategory | None = None
     selected_conf = 0.35
@@ -155,12 +169,17 @@ def classify_complaint(messages: Sequence[Any]) -> ClassificationResult:
             selected_conf = max(r[2] for r in matches)
             break
 
-    # Otherwise, use the latest message's category if non-GENERAL, else fall back to earlier
+    # Otherwise, use the latest message's category if non-GENERAL (or when intent was withdrawn),
+    # else fall back to earlier non-GENERAL context.
     if selected_cat is None:
         _, latest_cat, latest_conf, _ = per_msg_results[-1]
-        if latest_cat != CaseCategory.GENERAL or len(per_msg_results) == 1:
+        if latest_cat != CaseCategory.GENERAL or len(per_msg_results) == 1 or latest_withdrawn:
             selected_cat = latest_cat
-            selected_conf = latest_conf
+            selected_conf = (
+                0.75
+                if (latest_withdrawn and latest_cat == CaseCategory.GENERAL)
+                else latest_conf
+            )
         else:
             non_general = [r for r in per_msg_results if r[1] != CaseCategory.GENERAL]
             if non_general:
@@ -169,6 +188,28 @@ def classify_complaint(messages: Sequence[Any]) -> ClassificationResult:
             else:
                 selected_cat = CaseCategory.GENERAL
                 selected_conf = latest_conf
+
+    cross_msg_conflict = False
+    if len(per_msg_results) > 1:
+        latest_cat_only = per_msg_results[-1][1]
+        if latest_withdrawn and prior_had_cancel_or_refund:
+            cross_msg_conflict = True
+        elif (
+            prior_had_cancel_or_refund
+            and latest_cat_only
+            in (
+                CaseCategory.DELIVERY,
+                CaseCategory.INSTALLATION,
+                CaseCategory.PRODUCT_DEFECT,
+            )
+            and (
+                latest_conflict_phrase
+                or latest_cat_only in (CaseCategory.DELIVERY, CaseCategory.INSTALLATION)
+            )
+        ):
+            cross_msg_conflict = True
+
+    conflicting_intent = latest_conflict_phrase or cross_msg_conflict
 
     evidence: list[dict[str, Any]] = []
     for msg, _, _, ev_list in per_msg_results:
@@ -189,4 +230,7 @@ def classify_complaint(messages: Sequence[Any]) -> ClassificationResult:
         evidence=evidence,
         sentiment_markers=all_sentiment,
         latest_customer_request=latest_text or None,
+        previous_requests=previous_requests,
+        intent_withdrawn=latest_withdrawn,
+        conflicting_intent=conflicting_intent,
     )

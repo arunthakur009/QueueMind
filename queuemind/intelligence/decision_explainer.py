@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from queuemind.enums import RiskType
+from queuemind.enums import CaseCategory, Priority, RiskType
 from queuemind.intelligence.classifier import ClassificationResult
 from queuemind.intelligence.priority_engine import PriorityDecision
 from queuemind.intelligence.risk_detector import RiskDetectionResult
@@ -59,16 +59,57 @@ def build_explanation(
         risk_names = ", ".join(rt.value for rt in risk_result.risk_types)
         parts.append(f"Detected risk signals: {risk_names}.")
 
+    if decision.priority == Priority.P0_CRITICAL:
+        parts.append(
+            "Immediate safety escalation required; do not advise continued use "
+            "or ordinary troubleshooting of the appliance."
+        )
+    elif risk_result.potential_safety_concern:
+        parts.append(
+            "Potential safety concern flagged for human investigation "
+            "without applying a P0 override."
+        )
+
+    if risk_result.vulnerability_indicators:
+        vuln_list = ", ".join(risk_result.vulnerability_indicators)
+        parts.append(
+            f"Household/vulnerability context noted ({vuln_list}); "
+            "does not independently force P0."
+        )
+
+    if classification.category == CaseCategory.LEGAL:
+        parts.append(
+            "Legal escalation required; do not issue an unauthorised admission "
+            "of liability or public reply."
+        )
+
     if RiskType.SUSPECTED_FRAUD in risk_result.risk_types:
         parts.append(
             "Fraud-related signals represent unverified customer allegations, "
-            "not independently confirmed misconduct."
+            "not independently confirmed misconduct; investigate internally "
+            "without public accusation."
         )
 
     if risk_result.has_company_mock_record:
         parts.append(
             "Company record metadata was referenced from source-provided data "
             "and is not independently verified live payment data."
+        )
+    if risk_result.verification_required:
+        parts.append(
+            "Verification required: company refund processing differs from "
+            "confirmed bank settlement."
+        )
+
+    if risk_result.conflicting_intent or classification.conflicting_intent:
+        parts.append(
+            "Conflicting or updated customer intent detected across history; "
+            "confirm latest customer request before any refund or cancellation approval."
+        )
+
+    if risk_result.is_troubleshooting and decision.priority == Priority.P4_LOW:
+        parts.append(
+            "Safe troubleshooting guidance recommended; no emergency escalation required."
         )
 
     if risk_result.missing_information:

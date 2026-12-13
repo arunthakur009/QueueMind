@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from queuemind.audit.ledger import record_audit_event
 from queuemind.db.base import utc_now
-from queuemind.db.models import Approval, ExternalActionExecution
+from queuemind.db.models import Approval, Case, CaseMessage, ExternalActionExecution
 from queuemind.enums import ActorType, ApprovalStatus, ExternalActionStatus, UserRole
 from queuemind.integrations.base import (
     AdapterError,
@@ -18,6 +18,7 @@ from queuemind.integrations.base import (
     ExternalActionAdapter,
 )
 from queuemind.integrations.mocks import DEFAULT_ADAPTER_REGISTRY
+from queuemind.intelligence.intent_guard import evaluate_fulfillment_action_guard
 
 EXECUTION_ALLOWED_ROLES = frozenset(
     {UserRole.SUPPORT_MANAGER, UserRole.OPS_LEAD, UserRole.ADMIN}
@@ -91,12 +92,13 @@ def execute_approved_action(
     if not cleaned_key:
         raise ActionValidationError("Idempotency-Key must not be empty.")
 
-    approval = session.scalar(
-        select(Approval).where(
-            Approval.id == approval_id,
-            Approval.tenant_id == tenant_id,
-        )
+    approval_stmt = select(Approval).where(
+        Approval.id == approval_id,
+        Approval.tenant_id == tenant_id,
     )
+    if session.bind is not None and session.bind.dialect.name != "sqlite":
+        approval_stmt = approval_stmt.with_for_update()
+    approval = session.scalar(approval_stmt)
     if approval is None:
         raise ActionNotFoundError(f"Approval '{approval_id}' not found.")
 
@@ -133,6 +135,49 @@ def execute_approved_action(
         raise ActionForbiddenError(
             "Self-approved actions cannot be executed."
         )
+
+    case_stmt = select(Case).where(Case.id == approval.case_id, Case.tenant_id == tenant_id)
+    if session.bind is not None and session.bind.dialect.name != "sqlite":
+        case_stmt = case_stmt.with_for_update()
+    case = session.scalar(case_stmt)
+    if case is not None:
+        # Re-load fresh links under the row lock without outer-join FOR UPDATE restrictions
+        session.expire(case, ["case_messages"])
+        case.case_messages = list(
+            session.scalars(
+                select(CaseMessage)
+                .options(joinedload(CaseMessage.message))
+                .where(CaseMessage.case_id == case.id)
+            ).all()
+        )
+        allowed, block_code, block_reason = evaluate_fulfillment_action_guard(
+            case,
+            approval.action_type,
+            approval_created_at=approval.created_at,
+        )
+        if not allowed:
+            record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                case_id=approval.case_id,
+                actor_type=ActorType.SYSTEM,
+                actor_id="integrations.intent_guard",
+                action="EXECUTION_BLOCKED_INTENT_SUPERSEDED",
+                target_type="approval",
+                target_id=str(approval.id),
+                details={
+                    "approval_id": str(approval.id),
+                    "action_type": approval.action_type,
+                    "block_code": block_code,
+                    "reason": block_reason,
+                    "initiated_by": actor_username,
+                },
+            )
+            session.commit()
+            raise ActionConflictError(
+                block_reason
+                or f"Execution blocked: customer intent superseded approval '{approval.id}'."
+            )
 
     adapter = _resolve_adapter(approval.action_type, adapter_registry)
     request = AdapterExecutionRequest(

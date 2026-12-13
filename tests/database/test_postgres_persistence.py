@@ -198,3 +198,90 @@ def test_postgres_seed_demo_users_idempotent_and_prod_blocked(pg_dsn: str) -> No
         env=demo_env,
     )
     assert "created=0, existing=5" in second.stdout
+
+
+def test_postgres_concurrent_ingestion_and_case_allocation(pg_dsn: str) -> None:
+    """Verify PostgreSQL handles concurrent duplicate webhooks and distinct new cases cleanly."""
+    from datetime import UTC, datetime
+    from threading import Barrier
+
+    from queuemind.db.models import ComplaintMessage
+    from queuemind.enums import Channel
+    from queuemind.ingestion import ingest_complaint_message
+    from queuemind.schemas.complaint import ComplaintMessageCreate
+
+    base_env = {**os.environ, "DATABASE_URL": pg_dsn}
+    base_env.pop("QUEUEMIND_DATABASE_URL", None)
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], check=True, env=base_env)
+
+    engine = create_db_engine(database_url=pg_dsn)
+    factory = create_session_factory(engine)
+    try:
+        with factory() as seed_session:
+            seed_database(seed_session)
+
+        barrier_dup = Barrier(2)
+
+        def _ingest_duplicate(worker: int) -> tuple[bool, str]:
+            with factory() as ws:
+                barrier_dup.wait(timeout=5)
+                res = ingest_complaint_message(
+                    ws,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    payload=ComplaintMessageCreate(
+                        channel=Channel.EMAIL,
+                        external_message_id="pg-concurrent-webhook-001",
+                        sender_name="PG Race Customer",
+                        sender_identifier="pgrace@example.com",
+                        raw_text="My mixer stopped working completely.",
+                        received_at=datetime(2026, 4, 15, 10, 0, tzinfo=UTC),
+                        metadata={
+                            "customer_email": "pgrace@example.com",
+                            "identity_verified": True,
+                        },
+                    ),
+                )
+                return res.idempotent_replay, res.case.case_reference
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dup_outcomes = list(pool.map(_ingest_duplicate, [1, 2]))
+
+        assert sorted(r[0] for r in dup_outcomes) == [False, True]
+        assert dup_outcomes[0][1] == dup_outcomes[1][1]
+
+        barrier_cases = Barrier(2)
+
+        def _ingest_distinct(worker: int) -> str:
+            with factory() as ws:
+                barrier_cases.wait(timeout=5)
+                res = ingest_complaint_message(
+                    ws,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    payload=ComplaintMessageCreate(
+                        channel=Channel.EMAIL,
+                        external_message_id=f"pg-distinct-{worker}",
+                        sender_name=f"Distinct User {worker}",
+                        sender_identifier=f"distinct{worker}@example.com",
+                        raw_text=f"My heater issue worker {worker}.",
+                        received_at=datetime(2026, 4, 15, 10, 5, tzinfo=UTC),
+                        metadata={
+                            "customer_email": f"distinct{worker}@example.com",
+                            "identity_verified": True,
+                        },
+                    ),
+                )
+                return res.case.case_reference
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            distinct_refs = list(pool.map(_ingest_distinct, [1, 2]))
+
+        assert len(set(distinct_refs)) == 2
+        with factory() as check_sess:
+            persisted = check_sess.scalars(
+                select(ComplaintMessage).where(
+                    ComplaintMessage.external_message_id == "pg-concurrent-webhook-001"
+                )
+            ).all()
+            assert len(persisted) == 1
+    finally:
+        engine.dispose()

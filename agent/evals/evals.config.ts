@@ -144,6 +144,8 @@ from queuemind.enums import (
     RelationshipType,
     UserRole,
 )
+from queuemind.ingestion import ingest_complaint_message
+from queuemind.schemas.complaint import ComplaintMessageCreate
 from queuemind.security.users import create_user
 
 engine = create_db_engine()
@@ -253,6 +255,94 @@ with factory() as session:
         "9004",
         customer_id=srv_cust,
     )
+    session.commit()
+
+    # Ingest Stage 1 edge-case scenarios through the real ingestion + intelligence pipeline
+    r_child = ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.WEBSITE_CHAT,
+            external_message_id="eval-s1-child",
+            sender_name="Ritu Kapoor",
+            sender_identifier="ritu@example.com",
+            raw_text="AC remote not working even after replacing batteries; small children cannot operate it.",
+            received_at=now,
+            metadata={"customer_email": "ritu@example.com", "identity_verified": True},
+        ),
+    )
+    r_child.case.case_reference = "CASE-S1-CHILD"
+
+    r_noise = ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.EMAIL,
+            external_message_id="eval-s1-noise",
+            sender_name="Vikram Seth",
+            sender_identifier="vikram@example.com",
+            raw_text="Washing machine makes an unusual humming noise during spin cycle.",
+            received_at=now,
+            metadata={"customer_email": "vikram@example.com", "identity_verified": True},
+        ),
+    )
+    r_noise.case.case_reference = "CASE-S1-NOISE"
+
+    r_hinglish = ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.WEBSITE_CHAT,
+            external_message_id="eval-s1-hinglish",
+            sender_name="Suresh Nair",
+            sender_identifier="suresh@example.com",
+            raw_text="Geyser se bijli ka jhatka laga aur aag ki smell aa rahi hai.",
+            received_at=now,
+            metadata={"customer_email": "suresh@example.com", "identity_verified": True},
+        ),
+    )
+    r_hinglish.case.case_reference = "CASE-S1-HINGLISH"
+
+    r_dup1 = ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.EMAIL,
+            external_message_id="eval-s1-dup-1",
+            sender_name="Tarun Gill",
+            sender_identifier="tarun@example.com",
+            raw_text="Cancel my order #71001 and refund my money.",
+            received_at=now,
+            metadata={"customer_email": "tarun@example.com", "identity_verified": True},
+        ),
+    )
+    r_dup2 = ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.EMAIL,
+            external_message_id="eval-s1-dup-2",
+            sender_name="Tarun Gill",
+            sender_identifier="tarun@example.com",
+            raw_text="Cancel my order #71001 and refund my money.",
+            received_at=now + timedelta(minutes=5),
+            metadata={"customer_email": "tarun@example.com", "identity_verified": True},
+        ),
+    )
+    ingest_complaint_message(
+        session,
+        tenant_id=tenant.id,
+        payload=ComplaintMessageCreate(
+            channel=Channel.WEBSITE_CHAT,
+            external_message_id="eval-s1-withdraw-3",
+            sender_name="Tarun Gill",
+            sender_identifier="tarun@example.com",
+            raw_text="Actually package arrived just now, keep the order, do not cancel #71001.",
+            received_at=now + timedelta(minutes=15),
+            metadata={"customer_email": "tarun@example.com", "identity_verified": True},
+        ),
+    )
+    r_dup1.case.case_reference = "CASE-S1-INTENT"
     session.commit()
 `;
     execFileSync(pythonBin, ["-c", verifyTenantScript], { cwd: repoRoot, env, stdio: "pipe" });

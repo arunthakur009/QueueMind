@@ -161,3 +161,125 @@ def test_robustness_edge_inputs(raw_text: str, channel: Any, meta: Any) -> None:
     res = _run_pipeline([msg])
     assert res.priority in set(Priority)
     assert res.explanation
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 Priority Engine Judgement: immediate hazard vs investigation vs
+# household vulnerability vs ordinary complaints
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "text,channel,meta,expected_cat,forbidden_priority,expected_human_review",
+    [
+        (
+            "AC remote not working; children cannot operate it",
+            Channel.WEBSITE_CHAT,
+            {},
+            CaseCategory.PRODUCT_DEFECT,
+            Priority.P0_CRITICAL,
+            False,
+        ),
+        (
+            "Washing machine delivery delayed; customer has two children",
+            Channel.EMAIL,
+            {"order_reference": "41120"},
+            CaseCategory.DELIVERY,
+            Priority.P0_CRITICAL,
+            False,
+        ),
+        (
+            "Mixer stopped working after two weeks",
+            Channel.INSTAGRAM,
+            {"follower_count": 12000, "identity_verified": False},
+            CaseCategory.PRODUCT_DEFECT,
+            Priority.P0_CRITICAL,
+            False,
+        ),
+        (
+            "Toaster delivery delayed for elderly parents and wheelchair user at home",
+            Channel.EMAIL,
+            {"order_reference": "41121"},
+            CaseCategory.DELIVERY,
+            Priority.P0_CRITICAL,
+            False,
+        ),
+        (
+            "Baby bottle warmer package is 2 days late, pathetic service!!",
+            Channel.INSTAGRAM,
+            {"follower_count": 50000, "identity_verified": False},
+            CaseCategory.DELIVERY,
+            Priority.P0_CRITICAL,
+            False,
+        ),
+        (
+            "Refrigerator makes an unusual noise when compressor starts",
+            Channel.EMAIL,
+            {"order_reference": "41122"},
+            CaseCategory.PRODUCT_DEFECT,
+            Priority.P0_CRITICAL,
+            True,
+        ),
+        (
+            "The washing machine makes a slight rattle; is it safe to use?",
+            Channel.WEBSITE_CHAT,
+            {"order_reference": "41123"},
+            CaseCategory.GENERAL,
+            Priority.P0_CRITICAL,
+            True,
+        ),
+    ],
+)
+def test_vulnerability_and_investigation_do_not_false_positive_p0(
+    text: str,
+    channel: Channel,
+    meta: dict[str, Any],
+    expected_cat: CaseCategory,
+    forbidden_priority: Priority,
+    expected_human_review: bool,
+) -> None:
+    res = _run_pipeline([FakeMessage(raw_text=text, channel=channel, metadata_=meta)])
+    assert res.category == expected_cat
+    assert res.priority != forbidden_priority
+    assert RiskType.PRODUCT_SAFETY not in res.risk_types
+    assert RiskType.ELECTRICAL_HAZARD not in res.risk_types
+    assert RiskType.FIRE_HAZARD not in res.risk_types
+    assert res.applied_override != "P0_SAFETY_OVERRIDE"
+    assert res.requires_human_review is expected_human_review
+
+
+def test_immediate_hazards_with_vulnerability_context_still_trigger_p0() -> None:
+    for text in (
+        "Geyser is sparking and burning smell; children at home",
+        "Customer reports electric shock from an appliance while baby is nearby",
+    ):
+        res = _run_pipeline([FakeMessage(raw_text=text)])
+        assert res.category == CaseCategory.PRODUCT_SAFETY
+        assert res.priority == Priority.P0_CRITICAL
+        assert res.applied_override == "P0_SAFETY_OVERRIDE"
+        assert res.requires_human_review is True
+        assert "do not advise continued use" in res.explanation.lower()
+
+
+def test_unusual_noise_flagged_for_investigation_without_p0_override() -> None:
+    res = _run_pipeline(
+        [FakeMessage(raw_text="Appliance reports an unusual noise without other danger indicators")]
+    )
+    assert res.priority != Priority.P0_CRITICAL
+    assert res.applied_override is None
+    assert res.requires_human_review is True
+    assert "human investigation" in res.explanation.lower()
+
+
+def test_social_reach_and_anger_never_manufacture_p0_or_safety() -> None:
+    res = _run_pipeline(
+        [
+            FakeMessage(
+                channel=Channel.X,
+                raw_text="WORST SERVICE EVER!!! NEVER BUYING AGAIN!! Delivery delayed 😡😡😡",
+                metadata_={"follower_count": 250000, "identity_verified": False},
+            )
+        ]
+    )
+    assert res.category == CaseCategory.DELIVERY
+    assert res.priority != Priority.P0_CRITICAL
+    assert RiskType.PUBLIC_REPUTATION in res.risk_types
+    assert RiskType.PRODUCT_SAFETY not in res.risk_types
