@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
+import type { SessionContext } from "eve/context";
 import { z } from "zod";
+
+import { resolveOperatorTokenFromSession } from "./auth.ts";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -202,7 +205,16 @@ async function resolveBearerToken(
   fetchImpl: typeof fetch,
   timeoutMs: number,
   correlationId: string,
+  session?: SessionContext["session"],
 ): Promise<string | undefined> {
+  if (session !== undefined) {
+    const operatorToken = resolveOperatorTokenFromSession(session);
+    if (operatorToken) {
+      return operatorToken;
+    }
+    // If local-dev auth explicitly opted in, allow configured eval/dev service token below.
+  }
+
   const directToken =
     process.env.QUEUEMIND_EVAL_BACKEND_TOKEN ?? process.env.QUEUEMIND_BACKEND_TOKEN;
   if (directToken && directToken.trim()) {
@@ -269,6 +281,7 @@ export interface CallBackendOptions {
   correlationId?: string;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
+  session?: SessionContext["session"];
 }
 
 export async function callBackend<T>(
@@ -295,9 +308,15 @@ export async function callBackend<T>(
   }
 
   let refreshedTokenOn401 = false;
+  const usesOperatorJwt = options.session?.auth.current?.authenticator === "queuemind-jwt";
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const token = await resolveBearerToken(fetchImpl, timeoutMs, correlationId);
+    const token = await resolveBearerToken(
+      fetchImpl,
+      timeoutMs,
+      correlationId,
+      options.session,
+    );
     const headers: Record<string, string> = {
       "X-Correlation-ID": correlationId,
     };
@@ -331,6 +350,7 @@ export async function callBackend<T>(
     }
 
     if (
+      !usesOperatorJwt &&
       response.status === 401 &&
       !refreshedTokenOn401 &&
       process.env.QUEUEMIND_BACKEND_USERNAME &&

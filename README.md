@@ -130,11 +130,17 @@ npm run dev
 | `POST` | `/auth/token` | Public (rate-limited) | Verify credentials and issue signed Bearer JWT |
 | `GET` | `/auth/me` | Authenticated | Return verified user, role, and tenant context |
 | `POST` | `/users` | `admin` | Provision tenant-scoped RBAC user |
+| `GET` | `/users` | `support_manager`, `ops_lead`, `admin` | Tenant-scoped operator directory (no secret fields) |
 | `GET` | `/metrics` | Authenticated | Tenant-scoped request counts, p50/p95/max latencies, queue size |
 | `GET` | `/audit/verify` | `ops_lead`, `admin` | Verify tenant audit hash chain integrity |
+| `GET` | `/audit/logs` | `ops_lead`, `admin` | Paginated tenant audit explorer (`action`, `case_id`, `actor_id`) |
 | `GET` | `/cases`, `/cases/{id}`, `/cases/{id}/messages` | Authenticated | Tenant-scoped cases & chronological messages |
+| `GET` | `/cases/{id}/audit` | Authenticated | Chronological hash-chained audit timeline for a case |
+| `POST` | `/cases/{id}/assign` | `support_manager`, `ops_lead`, `admin` | Assign validated `SupportTeam` and/or active tenant operator |
+| `POST` | `/cases/{id}/status` | Authenticated (manager+ for P0/P1 closure) | Validated workflow transitions preserving priority & `resolved_at` |
 | `POST` | `/cases/{id}/assess`, `GET` `/cases/{id}/assessments` | Authenticated | Deterministic assessment execution & history |
-| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`) & queue summary |
+| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`, filterable) & queue summary |
+| `GET` | `/approvals` | Authenticated | Tenant-wide paginated approvals inbox + execution state |
 | `POST` | `/cases/{id}/approvals`, `GET` `/cases/{id}/approvals` | Authenticated | Idempotent `PENDING` HITL approval proposal |
 | `POST` | `/approvals/{id}/decision` | `support_manager`, `ops_lead`, `admin` | Server-enforced, anti-self-approval atomic decision (`409` duplicate, `410` expired) |
 | `POST` | `/approvals/{id}/execute`, `GET` `/cases/{id}/executions` | `support_manager`, `ops_lead`, `admin` | Idempotent execution through safe mock adapter boundary |

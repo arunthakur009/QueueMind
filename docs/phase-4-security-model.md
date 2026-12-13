@@ -8,7 +8,8 @@ QueueMind AI enforces bearer token authentication across all operational FastAPI
   - Local user passwords are salted with 16 cryptographic random bytes (`os.urandom`) and hashed using PBKDF2-HMAC-SHA256 (`hashlib.pbkdf2_hmac`) at 600,000 iterations (`pbkdf2_sha256$<iterations>$<salt>$<digest>`).
   - Verification uses constant-time `hmac.compare_digest`.
 - **Token Issuance & Validation (`queuemind/security/tokens.py`, `/auth/token`):**
-  - Stateless signed HS256 JWT tokens carrying `sub` (user UUID), `tid` (tenant UUID), `usr` (username), `role` (`UserRole`), `iat`, `exp`, and `jti`.
+  - Stateless signed HS256 JWT tokens carrying `sub` (user UUID), `tenant_id` (tenant UUID), `username`, `role` (`UserRole`), `iat`, `exp`, `jti`, `iss="queuemind-api"`, and `aud="queuemind"`.
+  - Issuer/audience enforcement policy: tokens carrying `iss`/`aud` must match `"queuemind-api"` / `"queuemind"`; partial claim sets (`iss` without `aud` or vice versa) are always rejected. Pre-Stage-1 legacy tokens lacking both `iss` and `aud` remain temporarily accepted when `QUEUEMIND_AUTH_REQUIRE_ISSUER_AUDIENCE=false` (default) and are rejected when set to `true`.
   - Default TTL is controlled by `QUEUEMIND_TOKEN_TTL_SECONDS` (default `3600` seconds).
   - Signing key (`QUEUEMIND_AUTH_SECRET`) must be explicitly configured (>= 32 characters) whenever `QUEUEMIND_ENV=production`; ephemeral dev/test keys are used strictly outside production.
   - Expired, malformed, tampered, or inactive-user/inactive-tenant tokens return HTTP `401 Unauthorized` and log `AUTH_TOKEN_REJECTED` to `AuditLog`.
@@ -17,12 +18,12 @@ QueueMind AI enforces bearer token authentication across all operational FastAPI
 
 Server-side roles are defined in `queuemind/enums.py` (`UserRole`) and verified from the database-backed `AuthenticatedPrincipal` (`queuemind/security/dependencies.py`):
 
-| Role | Read Queue / Cases | Run `POST /cases/{id}/assess` | Propose Approvals | Decide Approvals (`APPROVED`/`REJECTED`) | Execute Approved Mock Adapters | Verify Audit Chain | Provision Users |
-|---|---|---|---|---|---|---|---|
-| `support_agent` | Yes | Yes | Yes | **Denied (403)** | **Denied (403)** | **Denied (403)** | **Denied (403)** |
-| `support_manager` | Yes | Yes | Yes | Yes | Yes | **Denied (403)** | **Denied (403)** |
-| `ops_lead` | Yes | Yes | Yes | Yes | Yes | Yes | **Denied (403)** |
-| `admin` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Role | Read Queue / Cases / Inbox | Assign Cases / Read Users (`GET /users`) | Close P0/P1 Cases | Decide Approvals & Execute Mock Adapters | Global Audit Logs & Verify (`GET /audit/*`) | Provision Users (`POST /users`) |
+|---|---|---|---|---|---|---|
+| `support_agent` | Yes | **Denied (403)** | **Denied (403)** | **Denied (403)** | **Denied (403)** | **Denied (403)** |
+| `support_manager` | Yes | Yes | Yes | Yes | **Denied (403)** | **Denied (403)** |
+| `ops_lead` | Yes | Yes | Yes | Yes | Yes | **Denied (403)** |
+| `admin` | Yes | Yes | Yes | Yes | Yes | Yes |
 
 ### Protections Implemented
 

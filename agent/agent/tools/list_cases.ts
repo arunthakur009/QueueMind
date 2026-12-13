@@ -1,7 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { CaseSchema, callBackend } from "../lib/backend";
+import { CaseSchema, callBackend } from "../lib/backend.ts";
 
 export default defineTool({
   description:
@@ -41,9 +41,10 @@ export default defineTool({
       .describe("Filter by complaint category"),
     assigned_team: z.string().min(1).optional().describe("Filter by assigned team"),
   }),
-  async execute({ priority, status, category, assigned_team }) {
+  async execute({ priority, status, category, assigned_team }, ctx) {
     const cases = await callBackend("/cases", z.array(CaseSchema), {
       query: { priority, status, category, assigned_team },
+      session: ctx.session,
     });
     return { count: cases.length, cases };
   },

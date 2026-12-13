@@ -7,9 +7,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from queuemind.enums import (
+    ActorType,
     CaseCategory,
+    CaseStatus,
     ExternalActionStatus,
+    Priority,
     RelationshipType,
+    SupportTeam,
     UserRole,
 )
 from queuemind.schemas.case import CaseRead
@@ -199,3 +203,62 @@ class AuditVerificationResponse(BaseModel):
     valid: bool
     checked_count: int
     errors: list[str] = Field(default_factory=list)
+
+
+class ApprovalQueueItem(BaseModel):
+    """Tenant-scoped approval entry enriched with case and execution summary."""
+
+    approval: ApprovalRead
+    case_reference: str
+    case_title: str
+    case_priority: Priority
+    case_category: CaseCategory
+    execution: ExternalActionExecutionRead | None = None
+
+
+class AuditLogDetailRead(BaseModel):
+    """Extended read schema for hash-chained AuditLog inspection."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    tenant_id: UUID
+    case_id: UUID | None
+    actor_type: ActorType
+    actor_id: str | None
+    action: str
+    target_type: str | None
+    target_id: str | None
+    details: dict[str, Any]
+    sequence_number: int | None
+    prev_hash: str | None
+    record_hash: str | None
+    created_at: datetime
+
+
+class AuditLogListResponse(BaseModel):
+    """Paginated global AuditLog response."""
+
+    items: list[AuditLogDetailRead] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int
+
+
+class CaseAssignRequest(BaseModel):
+    """Request body for assigning a case to a supported team and/or tenant operator."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assigned_team: SupportTeam | None = None
+    assigned_agent: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class CaseStatusUpdateRequest(BaseModel):
+    """Request body for transitioning a case's workflow status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: CaseStatus
+    reason: str | None = Field(default=None, max_length=1000)
+    expected_status: CaseStatus | None = None

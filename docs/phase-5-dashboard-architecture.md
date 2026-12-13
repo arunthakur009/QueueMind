@@ -1,7 +1,14 @@
 # QueueMind AI — Phase 5 Operator Dashboard Architecture
 
 **Branch:** `feat/phase-5-operator-dashboard` (branched from `feat/phase-4-production-hardening` @ `9f36724`)  
-**Status:** Stage 0 Inspection & Architecture Blueprint (no implementation changes started yet)
+**Status:** Stage 2 Complete (Eve Channel JWT Auth & Per-Operator Backend Context Propagation Implemented; Frontend Not Yet Started)
+
+### Stage 1 Pre-Implementation Discrepancies & Resolutions
+
+1. **`AuditLogRead` schema gap:** `queuemind/schemas/governance.py` omits `tenant_id`, `target_type`, `target_id`, `sequence_number`, `prev_hash`, and `record_hash`. Resolved by adding `AuditLogDetailRead` in `queuemind/schemas/api.py` without breaking `AuditLogRead`.
+2. **`Approval` execution join gap:** `Approval` has no direct `.execution` ORM relationship (`ExternalActionExecution.approval_id` holds the FK). Resolved via tenant-scoped batch lookup in `GET /approvals`.
+3. **Assignment team & agent validation:** Added `SupportTeam` (`StrEnum` in `queuemind/enums.py`), tenant-scoped active `User` lookup (`404` on unknown/cross-tenant users, `400` on inactive), and restricted `POST /cases/{case_id}/assign` + `GET /users` strictly to `support_manager`, `ops_lead`, and `admin` (`403` for `support_agent`).
+4. **Full `CaseStatus` transition graph:** Expanded transition map (`ALLOWED_CASE_STATUS_TRANSITIONS`) to cover existing enum states `NEW`, `AWAITING_APPROVAL`, and `ESCALATED` alongside `TRIAGED`, `ASSIGNED`, `IN_PROGRESS`, `AWAITING_CUSTOMER`, `RESOLVED`, and terminal `CLOSED`, plus optional `expected_status` optimistic locking.
 
 ---
 

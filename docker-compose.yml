@@ -86,5 +86,26 @@ services:
       QUEUEMIND_USE_MOCK_MODEL: ${QUEUEMIND_USE_MOCK_MODEL:-0}
     restart: unless-stopped
 
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      QUEUEMIND_API_URL: http://backend:8000
+      QUEUEMIND_EVE_URL: http://agent:4274
+      QUEUEMIND_WEB_ORIGIN: ${QUEUEMIND_WEB_ORIGIN:-http://localhost:3000}
+      QUEUEMIND_COOKIE_SECURE: ${QUEUEMIND_COOKIE_SECURE:-false}
+      QUEUEMIND_BACKEND_TIMEOUT_MS: ${QUEUEMIND_BACKEND_TIMEOUT_MS:-10000}
+      QUEUEMIND_EVE_TIMEOUT_MS: ${QUEUEMIND_EVE_TIMEOUT_MS:-30000}
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
 volumes:
   postgres_data:

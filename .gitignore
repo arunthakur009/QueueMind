@@ -21,3 +21,10 @@ build/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Next.js Web Dashboard
+web/node_modules/
+web/.next/
+web/out/
+web/coverage/
+*.tsbuildinfo

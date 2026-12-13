@@ -1,7 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { QueueItemResponseSchema, callBackend } from "../lib/backend";
+import { QueueItemResponseSchema, callBackend } from "../lib/backend.ts";
 
 export default defineTool({
   description:
@@ -9,8 +9,10 @@ export default defineTool({
   inputSchema: z.object({
     limit: z.number().int().min(1).max(100).optional().describe("Optional maximum number of cases to return"),
   }),
-  async execute({ limit }) {
-    const queue = await callBackend("/queue", z.array(QueueItemResponseSchema));
+  async execute({ limit }, ctx) {
+    const queue = await callBackend("/queue", z.array(QueueItemResponseSchema), {
+      session: ctx.session,
+    });
     const sliced = limit ? queue.slice(0, limit) : queue;
     return { count: sliced.length, total_in_queue: queue.length, items: sliced };
   },

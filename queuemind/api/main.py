@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
@@ -25,6 +25,7 @@ from queuemind.db.models import (
     CaseMessage,
     ComplaintMessage,
     Customer,
+    ExternalActionExecution,
     Tenant,
     User,
 )
@@ -54,13 +55,18 @@ from queuemind.observability import (
 )
 from queuemind.schemas.api import (
     ApprovalDecisionRequest,
+    ApprovalQueueItem,
     ApprovalRequestCreate,
     AssessCaseResponse,
+    AuditLogDetailRead,
+    AuditLogListResponse,
     AuditVerificationResponse,
     AuthTokenRequest,
     AuthTokenResponse,
+    CaseAssignRequest,
     CaseDetailResponse,
     CaseMessageDetail,
+    CaseStatusUpdateRequest,
     ExternalActionExecuteRequest,
     ExternalActionExecutionRead,
     HealthResponse,
@@ -98,6 +104,87 @@ PRIORITY_ORDER: dict[Priority, int] = {
 APPROVAL_DECISION_ROLES = frozenset(
     {UserRole.SUPPORT_MANAGER, UserRole.OPS_LEAD, UserRole.ADMIN}
 )
+
+ALLOWED_CASE_STATUS_TRANSITIONS: dict[CaseStatus, frozenset[CaseStatus]] = {
+    CaseStatus.NEW: frozenset(
+        {
+            CaseStatus.TRIAGED,
+            CaseStatus.ASSIGNED,
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.TRIAGED: frozenset(
+        {
+            CaseStatus.ASSIGNED,
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.ASSIGNED: frozenset(
+        {
+            CaseStatus.TRIAGED,
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.IN_PROGRESS: frozenset(
+        {
+            CaseStatus.TRIAGED,
+            CaseStatus.ASSIGNED,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.AWAITING_CUSTOMER: frozenset(
+        {
+            CaseStatus.TRIAGED,
+            CaseStatus.ASSIGNED,
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.AWAITING_APPROVAL: frozenset(
+        {
+            CaseStatus.TRIAGED,
+            CaseStatus.ASSIGNED,
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.ESCALATED,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.ESCALATED: frozenset(
+        {
+            CaseStatus.IN_PROGRESS,
+            CaseStatus.AWAITING_CUSTOMER,
+            CaseStatus.AWAITING_APPROVAL,
+            CaseStatus.RESOLVED,
+            CaseStatus.CLOSED,
+        }
+    ),
+    CaseStatus.RESOLVED: frozenset({CaseStatus.CLOSED}),
+    CaseStatus.CLOSED: frozenset(),
+}
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentPrincipal = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]
@@ -481,6 +568,29 @@ def create_app() -> FastAPI:
             ) from exc
         return UserRead.model_validate(user)
 
+    @application.get("/users", response_model=list[UserRead], tags=["auth"])
+    def list_tenant_users(
+        principal: ApproverPrincipal,
+        session: DbSession,
+        role: Annotated[UserRole | None, Query()] = None,
+        is_active: Annotated[bool | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[UserRead]:
+        stmt = (
+            select(User)
+            .where(User.tenant_id == principal.tenant_id)
+            .order_by(User.username.asc(), User.id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+        if role is not None:
+            stmt = stmt.where(User.role == role)
+        if is_active is not None:
+            stmt = stmt.where(User.is_active.is_(is_active))
+        users = session.scalars(stmt).all()
+        return [UserRead.model_validate(u) for u in users]
+
     @application.get("/metrics", tags=["system"])
     def get_metrics(principal: CurrentPrincipal, session: DbSession) -> dict[str, object]:
         return metrics_registry.snapshot(session, tenant_id=principal.tenant_id)
@@ -499,6 +609,43 @@ def create_app() -> FastAPI:
             valid=result.valid,
             checked_count=result.checked_count,
             errors=result.errors,
+        )
+
+    @application.get("/audit/logs", response_model=AuditLogListResponse, tags=["audit"])
+    def list_audit_logs(
+        principal: OpsOrAdminPrincipal,
+        session: DbSession,
+        action: Annotated[str | None, Query(max_length=128)] = None,
+        case_id: Annotated[UUID | None, Query()] = None,
+        actor_id: Annotated[str | None, Query(max_length=128)] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> AuditLogListResponse:
+        filters = [AuditLog.tenant_id == principal.tenant_id]
+        if action and action.strip():
+            filters.append(AuditLog.action == action.strip())
+        if case_id is not None:
+            filters.append(AuditLog.case_id == case_id)
+        if actor_id and actor_id.strip():
+            filters.append(AuditLog.actor_id == actor_id.strip())
+
+        total = int(session.scalar(select(func.count(AuditLog.id)).where(*filters)) or 0)
+        rows = session.scalars(
+            select(AuditLog)
+            .where(*filters)
+            .order_by(
+                AuditLog.sequence_number.desc(),
+                AuditLog.created_at.desc(),
+                AuditLog.id.desc(),
+            )
+            .offset(offset)
+            .limit(limit)
+        ).all()
+        return AuditLogListResponse(
+            items=[AuditLogDetailRead.model_validate(r) for r in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
         )
 
     @application.get("/cases", response_model=list[CaseRead], tags=["cases"])
@@ -610,24 +757,303 @@ def create_app() -> FastAPI:
         assessments = sorted(case.risk_assessments, key=lambda a: a.assessed_at, reverse=True)
         return [RiskAssessmentRead.model_validate(a) for a in assessments]
 
+    @application.get(
+        "/cases/{case_id}/audit",
+        response_model=list[AuditLogDetailRead],
+        tags=["audit"],
+    )
+    def get_case_audit_logs(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> list[AuditLogDetailRead]:
+        case = _resolve_case(
+            session, case_id, tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        rows = session.scalars(
+            select(AuditLog)
+            .where(AuditLog.tenant_id == principal.tenant_id, AuditLog.case_id == case.id)
+            .order_by(
+                AuditLog.sequence_number.asc(),
+                AuditLog.created_at.asc(),
+                AuditLog.id.asc(),
+            )
+        ).all()
+        return [AuditLogDetailRead.model_validate(r) for r in rows]
+
+    @application.post(
+        "/cases/{case_id}/assign",
+        response_model=CaseRead,
+        tags=["cases"],
+    )
+    def assign_case(
+        case_id: str,
+        payload: CaseAssignRequest,
+        principal: ApproverPrincipal,
+        session: DbSession,
+    ) -> CaseRead:
+        if not payload.model_fields_set:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one of assigned_team or assigned_agent must be specified.",
+            )
+
+        case = _resolve_case(
+            session, case_id, tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        if case.status == CaseStatus.CLOSED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Case '{case.case_reference}' is CLOSED and cannot be reassigned.",
+            )
+
+        updates: dict[str, object] = {}
+        if "assigned_team" in payload.model_fields_set:
+            updates["assigned_team"] = (
+                payload.assigned_team.value if payload.assigned_team is not None else None
+            )
+
+        if "assigned_agent" in payload.model_fields_set:
+            if payload.assigned_agent is None:
+                updates["assigned_agent"] = None
+            else:
+                target_username = payload.assigned_agent.strip()
+                target_user = session.scalar(
+                    select(User).where(
+                        User.tenant_id == principal.tenant_id,
+                        User.username == target_username,
+                    )
+                )
+                if target_user is None:
+                    foreign_user = session.scalar(
+                        select(User.id).where(User.username == target_username).limit(1)
+                    )
+                    if foreign_user is not None:
+                        record_audit_event(
+                            session,
+                            tenant_id=principal.tenant_id,
+                            case_id=case.id,
+                            actor_type=ActorType.HUMAN,
+                            actor_id=principal.username,
+                            action="CASE_ASSIGN_CROSS_TENANT_BLOCKED",
+                            target_type="case",
+                            target_id=case.case_reference,
+                            details={"attempted_agent": target_username},
+                        )
+                        session.commit()
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Assignee '{target_username}' not found in this tenant.",
+                    )
+                if not target_user.is_active:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Assignee '{target_username}' is inactive.",
+                    )
+                updates["assigned_agent"] = target_user.username
+
+        prev_team = case.assigned_team
+        prev_agent = case.assigned_agent
+        now = utc_now()
+        res = session.execute(
+            update(Case)
+            .where(
+                Case.id == case.id,
+                Case.tenant_id == principal.tenant_id,
+                Case.status != CaseStatus.CLOSED,
+            )
+            .values(**updates, updated_at=now)
+        )
+        if res.rowcount != 1:
+            session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Case '{case.case_reference}' could not be assigned due to "
+                    "concurrent update."
+                ),
+            )
+
+        record_audit_event(
+            session,
+            tenant_id=principal.tenant_id,
+            case_id=case.id,
+            actor_type=ActorType.HUMAN,
+            actor_id=principal.username,
+            action="CASE_ASSIGNED",
+            target_type="case",
+            target_id=case.case_reference,
+            details={
+                "previous_team": prev_team,
+                "previous_agent": prev_agent,
+                "assigned_team": updates.get("assigned_team", prev_team),
+                "assigned_agent": updates.get("assigned_agent", prev_agent),
+            },
+        )
+        session.commit()
+        refreshed = _resolve_case(
+            session, str(case.id), tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        return CaseRead.model_validate(refreshed)
+
+    @application.post(
+        "/cases/{case_id}/status",
+        response_model=CaseRead,
+        tags=["cases"],
+    )
+    def update_case_status(
+        case_id: str,
+        payload: CaseStatusUpdateRequest,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> CaseRead:
+        case = _resolve_case(
+            session, case_id, tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        if payload.expected_status is not None and case.status != payload.expected_status:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Case '{case.case_reference}' is in status '{case.status.value}', "
+                    f"expected '{payload.expected_status.value}'."
+                ),
+            )
+        allowed_targets = ALLOWED_CASE_STATUS_TRANSITIONS.get(case.status, frozenset())
+        if payload.status not in allowed_targets:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Invalid case status transition from '{case.status.value}' "
+                    f"to '{payload.status.value}'."
+                ),
+            )
+
+        is_high_sev_or_escalated = (
+            case.priority in {Priority.P0_CRITICAL, Priority.P1_HIGH}
+            or case.status == CaseStatus.ESCALATED
+        )
+        is_closing_status = payload.status in {CaseStatus.RESOLVED, CaseStatus.CLOSED}
+        if is_high_sev_or_escalated and is_closing_status:
+            if principal.role not in APPROVAL_DECISION_ROLES:
+                record_audit_event(
+                    session,
+                    tenant_id=principal.tenant_id,
+                    case_id=case.id,
+                    actor_type=ActorType.HUMAN,
+                    actor_id=principal.username,
+                    action="CASE_STATUS_UNAUTHORIZED_ATTEMPT",
+                    target_type="case",
+                    target_id=case.case_reference,
+                    details={
+                        "current_status": case.status.value,
+                        "attempted_status": payload.status.value,
+                        "priority": case.priority.value,
+                        "role": principal.role.value,
+                    },
+                )
+                session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        "Only support_manager, ops_lead, or admin may resolve or close "
+                        "P0/P1 or escalated cases."
+                    ),
+                )
+            if not payload.reason or not payload.reason.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="A non-empty reason is required to resolve or close P0/P1 cases.",
+                )
+
+        now = utc_now()
+        new_resolved_at = (
+            case.resolved_at or now
+            if payload.status in {CaseStatus.RESOLVED, CaseStatus.CLOSED}
+            else case.resolved_at
+        )
+        previous_status = case.status
+        res = session.execute(
+            update(Case)
+            .where(
+                Case.id == case.id,
+                Case.tenant_id == principal.tenant_id,
+                Case.status == previous_status,
+            )
+            .values(status=payload.status, resolved_at=new_resolved_at, updated_at=now)
+        )
+        if res.rowcount != 1:
+            session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Case '{case.case_reference}' status changed concurrently.",
+            )
+
+        record_audit_event(
+            session,
+            tenant_id=principal.tenant_id,
+            case_id=case.id,
+            actor_type=ActorType.HUMAN,
+            actor_id=principal.username,
+            action="CASE_STATUS_UPDATED",
+            target_type="case",
+            target_id=case.case_reference,
+            details={
+                "previous_status": previous_status.value,
+                "new_status": payload.status.value,
+                "priority": case.priority.value,
+                "reason": payload.reason.strip() if payload.reason else None,
+            },
+        )
+        session.commit()
+        refreshed = _resolve_case(
+            session, str(case.id), tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        return CaseRead.model_validate(refreshed)
+
     @application.get("/queue", response_model=list[QueueItemResponse], tags=["queue"])
     def get_priority_queue(
         principal: CurrentPrincipal,
         session: DbSession,
+        priority: Annotated[Priority | None, Query()] = None,
+        case_status: Annotated[CaseStatus | None, Query(alias="status")] = None,
+        category: Annotated[CaseCategory | None, Query()] = None,
+        search: Annotated[str | None, Query(max_length=128)] = None,
     ) -> list[QueueItemResponse]:
-        cases = (
-            session.scalars(
-                select(Case)
-                .where(Case.tenant_id == principal.tenant_id)
-                .options(
-                    joinedload(Case.customer),
-                    joinedload(Case.case_messages),
-                    joinedload(Case.risk_assessments),
+        stmt = (
+            select(Case)
+            .outerjoin(Case.customer)
+            .where(Case.tenant_id == principal.tenant_id)
+            .options(
+                joinedload(Case.customer),
+                joinedload(Case.case_messages),
+                joinedload(Case.risk_assessments),
+            )
+        )
+        if priority is not None:
+            stmt = stmt.where(Case.priority == priority)
+        if case_status is not None:
+            stmt = stmt.where(Case.status == case_status)
+        if category is not None:
+            stmt = stmt.where(Case.category == category)
+        if search is not None and search.strip():
+            escaped = (
+                search.strip()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            stmt = stmt.where(
+                or_(
+                    Case.case_reference.ilike(pattern, escape="\\"),
+                    Case.title.ilike(pattern, escape="\\"),
+                    Case.order_reference.ilike(pattern, escape="\\"),
+                    Case.product_name.ilike(pattern, escape="\\"),
+                    Customer.display_name.ilike(pattern, escape="\\"),
                 )
             )
-            .unique()
-            .all()
-        )
+
+        cases = session.scalars(stmt).unique().all()
         sorted_cases = sorted(
             cases,
             key=lambda c: (
@@ -711,6 +1137,57 @@ def create_app() -> FastAPI:
             requires_human_review_count=human_review_count,
             pending_approvals_count=pending_approvals,
         )
+
+    @application.get("/approvals", response_model=list[ApprovalQueueItem], tags=["approvals"])
+    def list_tenant_approvals(
+        principal: CurrentPrincipal,
+        session: DbSession,
+        approval_status: Annotated[ApprovalStatus | None, Query(alias="status")] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[ApprovalQueueItem]:
+        stmt = (
+            select(Approval, Case)
+            .join(Case, Approval.case_id == Case.id)
+            .where(
+                Approval.tenant_id == principal.tenant_id,
+                Case.tenant_id == principal.tenant_id,
+            )
+            .order_by(Approval.created_at.desc(), Approval.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        if approval_status is not None:
+            stmt = stmt.where(Approval.status == approval_status)
+
+        rows = session.execute(stmt).all()
+        if not rows:
+            return []
+
+        approval_ids = [approval.id for approval, _case in rows]
+        executions = session.scalars(
+            select(ExternalActionExecution).where(
+                ExternalActionExecution.tenant_id == principal.tenant_id,
+                ExternalActionExecution.approval_id.in_(approval_ids),
+            )
+        ).all()
+        exec_by_approval = {ex.approval_id: ex for ex in executions}
+
+        return [
+            ApprovalQueueItem(
+                approval=ApprovalRead.model_validate(approval),
+                case_reference=case.case_reference,
+                case_title=case.title,
+                case_priority=case.priority,
+                case_category=case.category,
+                execution=(
+                    ExternalActionExecutionRead.model_validate(exec_by_approval[approval.id])
+                    if approval.id in exec_by_approval
+                    else None
+                ),
+            )
+            for approval, case in rows
+        ]
 
     @application.post(
         "/cases/{case_id}/approvals",
