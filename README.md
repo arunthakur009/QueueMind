@@ -1,211 +1,425 @@
 # QueueMind AI
 
-QueueMind AI is a deterministic complaint intelligence and human-in-the-loop operations platform built for **Problem 22: "The Angry Customer Queue"**. It prioritizes **actual customer safety, legal exposure, and suspected fraud risk** above emotional tone, arrival order, or social-media follower counts.
+QueueMind AI is an AI-assisted customer support operations platform that prioritizes inbound complaints by **actual customer safety, legal exposure, and suspected fraud risk** rather than emotional tone, arrival order, or social-media follower counts.
 
-> **Disclaimer:** Seeded Problem 22 records (`CASE-0001`..`CASE-0007`) and synthetic benchmark scenarios are fictional demonstration/evaluation fixtures. External payment, order-management, and social publishing adapters are non-executing mock interfaces; **live refunds, order cancellations, and public social posts are not implemented**.
+**Core separation of responsibilities:** AI agents assist with queue investigation, cross-channel message synthesis, and operator workflows via **Vercel Eve**, while the **Python FastAPI backend** owns all deterministic risk classification, priority calculations, role-based access control (RBAC), tenant isolation, human-in-the-loop (HITL) enforcement, and audit persistence.
 
 ---
 
-## Architecture Overview
+## Capabilities
 
-```text
-Operator / Support Lead
-      │
-      ▼
-Vercel Eve Runtime (agent/, Node 24+, AI SDK 7, OpenRouter / Gateway)
-  ├── agent/agent.ts               (QueueMind Operations Agent + HITL approval gate)
-  ├── agent/instructions.md        (Safety rules + conditional specialist delegation)
-  ├── agent/lib/backend.ts         (Bearer auth, correlation IDs, bounded GET/assess retries)
-  ├── agent/tools/*.ts             (Typed defineTool + Zod wrappers; Idempotency-Key on approvals)
-  └── agent/subagents/             (safety_risk_specialist, case_investigation_specialist)
-      │  HTTPS/HTTP + Bearer JWT + X-Correlation-ID
-      ▼
-FastAPI Backend (queuemind/api/main.py)
-  ├── Security & Isolation         (queuemind/security/: PBKDF2, HS256 JWT, RBAC, tenant scoping, 429/413)
-  ├── Intelligence Engine          (queuemind/intelligence/: deterministic classifier, risks, P0–P4)
-  ├── Tamper-Evident Audit Ledger  (queuemind/audit/: SHA-256 hash chain + ORM immutability)
-  ├── Safe Action Boundaries       (queuemind/integrations/: typed interfaces + non-executing mocks)
-  └── Observability                (queuemind/observability/: JSON logs + p50/p95/max metrics)
-      │
-      ▼
-SQLAlchemy 2.x + Alembic Migrations (PostgreSQL 16 production / SQLite local dev)
+- **Complaint Intake & Case Consolidation:** Preserves immutable inbound messages (`email`, `website_chat`, `instagram`, `x`), distinguishes verified vs. unverified social identities, and links chronological follow-ups under consolidated cases.
+- **Deterministic Risk & Priority Engine (`P0`–`P4`):** Applies hard safety overrides (`P0_CRITICAL` for sparking, fire, smoke, burning smell, electric shock, or physical danger) and legal/fraud overrides (`P1_HIGH`), plus configurable weighted scoring for `P2_ELEVATED`–`P4_LOW`.
+- **AI Investigation Copilot (Vercel Eve):** Coordinates the root Operations Agent and specialist subagents (`safety_risk_specialist`, `case_investigation_specialist`) through 7 typed Zod-validated FastAPI tools.
+- **Human-in-the-Loop Governance:** Consequential actions (`REFUND_EXECUTION`, `ORDER_CANCELLATION`, `PUBLIC_SOCIAL_REPLY`) pause at Eve's HITL confirmation gate to create a `PENDING` backend approval, require a separate authorized reviewer (`support_manager`, `ops_lead`, or `admin`), enforce anti-self-approval, and execute idempotent non-executing mock adapters.
+- **Operator Dashboard & Same-Origin BFF:** Next.js App Router console (`/`, `/cases/[caseRef]`, `/assistant`, `/audit`, `/admin`) using `HttpOnly` session cookies, double-submit CSRF tokens, and strict upstream proxy allowlists.
+- **Multi-Tenant Isolation & RBAC:** Tenant-scoped database queries, `404` IDOR protection with audit events, and four server-enforced roles (`support_agent`, `support_manager`, `ops_lead`, `admin`).
+- **Tamper-Evident Audit Ledger:** Per-tenant monotonic sequence numbers and SHA-256 hash chaining (`GET /audit/verify`, `python -m scripts.verify_audit`). *(ORM hooks block application edits/deletes and verification detects tampering; database-level role privileges must still prevent privileged direct SQL modifications in production.)*
+- **Evaluation & Regression Harness:** Pure-Python intelligence benchmarks, isolated offline mock evaluations, live OpenRouter evaluations, and multi-service PostgreSQL end-to-end integration tests.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser["Operator Browser"] -->|"Same-origin HTTP/HTTPS + qm_session HttpOnly cookie + X-CSRF-Token"| WebUI["Next.js Dashboard & BFF (web/, :3000)"]
+    WebUI -->|"/api/backend/* (Bearer JWT + X-Correlation-ID)"| FastAPI["FastAPI Backend (queuemind/, :8000)"]
+    WebUI -->|"/api/eve/* (Bearer JWT + unbuffered NDJSON stream)"| Eve["Vercel Eve Channel & Agent (agent/, :4274)"]
+    Eve -->|"Typed tools + verified caller JWT from token vault"| FastAPI
+    FastAPI -->|"SQLAlchemy 2.x (intelligence, RBAC, approvals, audit_logs)"| DB[("PostgreSQL 16 / SQLite")]
+    Eve -->|"AI SDK 7 / OpenRouter or MockModel"| LLM["LLM Provider"]
 ```
 
+- **Next.js Dashboard & BFF (`web/`, port `3000`):** Renders operator views, holds FastAPI JWTs server-side in `HttpOnly` cookies, enforces `Origin` + `X-CSRF-Token`, and proxies allowlisted REST and Eve streaming endpoints.
+- **Vercel Eve Runtime (`agent/`, port `4274`):** Validates HS256 JWTs on `/eve/v1/*`, isolates caller JWTs inside an in-memory server-side vault, propagates operator identity to specialist subagents, and enforces `approval: always()` HITL prompts on `request_action_approval`.
+- **FastAPI Backend (`queuemind/`, port `8000`):** Runs deterministic classification, risk detection, priority overrides, RBAC, multi-tenant scoping, atomic approval state transitions, mock external adapters, and SHA-256 hash-chained auditing.
+
+Detailed architecture docs: [Overview](docs/architecture/overview.md) | [Backend](docs/architecture/backend.md) | [Agent Runtime](docs/architecture/agent-runtime.md) | [Dashboard](docs/architecture/dashboard.md) | [Data Model](docs/architecture/data-model.md) | [Request Lifecycle](docs/architecture/request-lifecycle.md)
+
 ---
 
-## Core Domain & Persistence Layer
+## Technology Stack
 
-- **`Tenant`** (`tenants`) & **`User`** (`users`): Organization boundary and DB-backed RBAC identities (`support_agent`, `support_manager`, `ops_lead`, `admin`) with PBKDF2-HMAC-SHA256 salted password hashes.
-- **`Customer` & `CustomerIdentity`**: Multi-channel customer tracking where social handles keep `verified=False` unless verified.
-- **`ComplaintMessage`**: Immutable raw inbound complaint messages (`email`, `website_chat`, `instagram`, `x`) preserving original text, attachments metadata, and flexible JSON metadata.
-- **`Case` & `CaseMessage`**: Tenant-scoped consolidated support issues linking multi-message histories (`PRIMARY`, `FOLLOW_UP`, `DUPLICATE`, `CROSS_CHANNEL`).
-- **`RiskAssessment`**: Persisted category/priority outputs, sourced evidence (`customer_message`, `company_record`, `attachment_metadata`, `system_inference`), missing info, and human-review requirement.
-- **`Approval` & `ExternalActionExecution`**: Strict separation of recommendation -> `PENDING` approval -> server-enforced human `APPROVED`/`REJECTED` -> idempotent mock `EXECUTION_INITIATED` -> `EXECUTION_SUCCEEDED`/`EXECUTION_FAILED`.
-- **`AuditLog`**: Per-tenant SHA-256 hash-chained audit trail with monotonic `sequence_number`, `prev_hash`, `record_hash`, secret redaction, and `before_flush` immutability protection.
+| Layer | Technology & Repository Version |
+| --- | --- |
+| Backend Runtime | Python `>=3.12` (verified on `3.14.7`; CI targets `3.12`) |
+| Web API & Validation | FastAPI `0.167.0`, Pydantic `2.14.4`, `pydantic-settings` `2.16.4`, Uvicorn `0.56.0` |
+| Persistence & Migrations | SQLAlchemy `2.1.10`, Alembic `1.20.1`, `psycopg` `3.3.10`, PostgreSQL `16` (`16-alpine` in Compose) |
+| Agent Runtime & LLM SDK | Vercel Eve `1.11.0`, AI SDK `7.1.4`, `@openrouter/ai-sdk-provider` `3.1.0`, Zod `4.6.7` |
+| Dashboard Frontend | Next.js `16.5.1`, React `19.3.1`, TypeScript `5.8.3`, Tailwind CSS `4.1.11` |
+| Testing & Linting | Pytest `9.2.0`, Ruff `0.17.7`, Node built-in test runner, Vitest `4.1.12`, jsdom `26.1.0` |
+
+---
+
+## Prerequisites
+
+- **Required for local development:**
+  - Python `3.12+` (`python3`, `venv`)
+  - Node.js `24.x` (`v24.24.0` used in CI and containers; `agent/package.json` declares `26.x`) and `npm`
+- **Required for container deployment or PostgreSQL integration tests:**
+  - Podman `4.9.3` + `podman-compose` `1.0.6` *(verified)*, **or** Docker Engine + Docker Compose v2 *(manifest compatible; runtime untested on host)*
+  - PostgreSQL `16` server binaries (only required locally for `test_postgres_persistence.py` and `test_live_stack_e2e.py`; SQLite works for unit/API dev)
+- **Optional (for live LLM inference):**
+  - OpenRouter API key (`OPENROUTER_API_KEY`) — not required when using deterministic mock mode (`QUEUEMIND_USE_MOCK_MODEL=1`)
+
+---
+
+## Clone and Initial Setup
+
+```bash
+git clone <repository-url>
+cd QueueMind
+```
+
+### 1. Python Backend Environment
+
+**Linux / macOS:**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -e ".[dev]"
+```
+
+**Windows (PowerShell):**
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+```
+
+### 2. Eve Agent & Next.js Dashboard Dependencies
+
+```bash
+cd agent
+npm ci
+cd ..
+
+cd web
+npm ci
+cd ..
+```
 
 ---
 
 ## Environment Configuration
 
-Copy `.env.example` and `agent/.env.example` before running locally (never commit `.env` or `agent/.env.local`):
+Copy the environment templates before starting services (never commit `.env` or `.env.local`):
 
 ```bash
 cp .env.example .env
 cp agent/.env.example agent/.env.local
+cp web/.env.example web/.env.local
 ```
 
-| Variable | Description | Default / Requirement |
-|---|---|---|
-| `QUEUEMIND_ENV` | `development`, `test`, or `production` | `development` |
-| `DATABASE_URL` / `QUEUEMIND_DATABASE_URL` | SQLite or PostgreSQL (`postgresql+psycopg://...`) URL | `sqlite:///./queuemind.db` (PostgreSQL required in production) |
-| `QUEUEMIND_AUTH_SECRET` | HS256 JWT signing secret (>= 32 chars required in production) | Ephemeral dev/test fallback |
-| `QUEUEMIND_TOKEN_TTL_SECONDS` | JWT access token lifetime in seconds | `3600` |
-| `QUEUEMIND_CORS_ORIGINS` | Explicit allowed CORS origins | `["http://localhost:3000"]` |
-| `QUEUEMIND_MAX_REQUEST_BYTES` | Maximum write request body size | `262144` |
-| `QUEUEMIND_RATE_LIMIT_REQUESTS` / `_AUTH_` | Sliding-window request caps per minute | `120` API / `20` `/auth/token` |
-| `QUEUEMIND_DB_POOL_SIZE` / `_STATEMENT_TIMEOUT_MS` | PostgreSQL pool sizing & query timeout | `10` / `5000` ms |
-| `QUEUEMIND_API_URL` | FastAPI base URL used by Eve tools | `http://127.0.0.1:8000` |
-| `QUEUEMIND_BACKEND_USERNAME` / `_PASSWORD` | Service account credentials exchanged via `/auth/token` | Optional if `QUEUEMIND_BACKEND_TOKEN` set |
-| `QUEUEMIND_LLM_PROVIDER` | `openrouter` or `gateway` | `gateway` |
-| `QUEUEMIND_AGENT_MODEL` | Model slug (required for `openrouter`) | `openai/gpt-6-luna-fast` (gateway) |
-| `QUEUEMIND_MODEL_CONTEXT_WINDOW` | Integer context limit (required for `openrouter`) | Unset |
-| `OPENROUTER_API_KEY` | OpenRouter credential in `agent/.env.local` | Never commit |
-| `QUEUEMIND_USE_MOCK_MODEL` | Force offline mock-model driver (`1`/`0`) | `0` |
+| File | Consumed By | Precedence / Notes |
+| --- | --- | --- |
+| `.env` | FastAPI (`pydantic-settings`) & Compose interpolation | Shell environment variables override `.env`; interpolated into Compose service `environment:` blocks |
+| `agent/.env.local` | Local `eve dev` / `eve start` CLI | Ignored in container builds (`agent/.dockerignore`) |
+| `web/.env.local` | Local `next dev` / `next start` | Ignored in container builds (`web/.dockerignore`) |
+
+### Key Environment Variables
+
+| Variable | Service(s) | Required | Default | Sensitive |
+| --- | --- | --- | --- | --- |
+| `QUEUEMIND_ENV` | Backend, Eve | Optional | `development` | No |
+| `QUEUEMIND_DATABASE_URL` / `DATABASE_URL` | Backend, Migrate | Production | `sqlite:///./queuemind.db` | Yes (DSN password) |
+| `QUEUEMIND_AUTH_SECRET` | Backend, Eve | **Production** (>= 32 chars) | Ephemeral (dev/test backend only) | **Yes** |
+| `QUEUEMIND_AUTH_REQUIRE_ISSUER_AUDIENCE` | Backend | Optional | `false` (`true` always on Eve) | No |
+| `QUEUEMIND_API_URL` | Eve, Dashboard BFF | Optional | `http://127.0.0.1:8000` (`http://backend:8000` in Compose) | No |
+| `QUEUEMIND_EVE_URL` | Dashboard BFF | Optional | `http://127.0.0.1:4274` (`http://agent:4274` in Compose) | No |
+| `QUEUEMIND_WEB_ORIGIN` | Dashboard BFF | Optional | `http://localhost:3000` | No |
+| `QUEUEMIND_COOKIE_SECURE` | Dashboard BFF | Optional | `true` in `NODE_ENV=production`, else `false` | No |
+| `QUEUEMIND_BACKEND_TIMEOUT_MS` / `QUEUEMIND_EVE_TIMEOUT_MS` | Eve, Dashboard BFF | Optional | `10000` / `30000` | No |
+| `QUEUEMIND_LLM_PROVIDER` | Eve | Optional | `gateway` (`openrouter` in Compose & `agent/.env.example`) | No |
+| `QUEUEMIND_AGENT_MODEL` | Eve | OpenRouter | `openai/gpt-6-luna-fast` (Gateway only) | No |
+| `QUEUEMIND_MODEL_CONTEXT_WINDOW` | Eve | OpenRouter | None | No |
+| `QUEUEMIND_USE_MOCK_MODEL` | Eve | Optional | `0` | No |
+| `OPENROUTER_API_KEY` | Eve | Live OpenRouter | None | **Yes** |
+| `QUEUEMIND_PYTHON` | Eve tests & evals | Optional | Auto-detects `.venv` or `PATH` | No |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | Compose Postgres | Password required | `queuemind` / `queuemind` / none | **Password: Yes** |
+| `POSTGRES_HOST_PORT` | Compose Postgres | Optional | `5432` | No |
+
+Full catalog of all backend, pool, rate-limit, CORS, Eve, and dashboard variables: [Environment Variables Reference](docs/reference/environment-variables.md).
 
 ---
 
-## Local Setup, Migrations & User Provisioning
+## Running Locally
 
-### 1. Python Environment
+Start services in three separate terminals in this order (ensure `QUEUEMIND_AUTH_SECRET` matches between FastAPI and Eve if running authenticated Eve sessions):
+
+### Terminal 1 — FastAPI Backend (`:8000`)
 
 ```bash
-uv venv .venv
 source .venv/bin/activate
-uv pip install -e ".[dev]"
+python -m scripts.init_db
+python -m scripts.seed
+
+# Create an initial admin operator (scripts.seed does NOT create user accounts)
+QUEUEMIND_INIT_PASS='ChangeMeStrongPass123!' python -m scripts.create_user \
+  --username ops-admin \
+  --display-name "Operations Admin" \
+  --role admin \
+  --password-env QUEUEMIND_INIT_PASS
+
+uvicorn queuemind.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-### 2. Database Initialization, Migrations & Seed Data
+### Terminal 2 — Eve Agent Channel (`:4274`)
 
 ```bash
-# Apply Alembic migrations (migrations/versions/d8c4f10ab7a3 & 52256634f0c9)
-.venv/bin/python -m alembic upgrade head
-
-# Or initialize tables & seed the 7 Problem 22 cases / 8 messages (idempotent)
-.venv/bin/python -m scripts.init_db
-.venv/bin/python -m scripts.seed
-
-# Provision authenticated RBAC users (never hardcode production passwords)
-QUEUEMIND_PASS='<strong-password>' .venv/bin/python -m scripts.create_user \
-  --username ops-lead --display-name "Ops Lead" --role ops_lead --password-env QUEUEMIND_PASS
-
-# Verify tamper-evident audit hash chain integrity
-.venv/bin/python -m scripts.verify_audit
-```
-
-### 3. Run FastAPI Backend, Eve Agent & Operator Dashboard
-
-Requires **Node.js 24+** (`nvm use 24`) for `eve@1.11.0` and `web/` Next.js 16.
-
-```bash
-# Terminal 1: Start FastAPI backend
-.venv/bin/uvicorn queuemind.api.main:app --reload
-
-# Terminal 2: Validate, build, and start Eve runtime (port 4274 matches web QUEUEMIND_EVE_URL)
 cd agent
-npm run typecheck
-EVE_TELEMETRY_DISABLED=1 npx eve build --skip-sandbox-prewarm
+npx eve build --skip-sandbox-prewarm
 PORT=4274 npm run start
-
-# Terminal 3: Start Next.js Operator Dashboard BFF
-cd web
-cp .env.example .env.local
-npm install && npm run build && npm run start
 ```
 
----
-
-## FastAPI Endpoints & Eve Tools
-
-### HTTP Endpoints (`queuemind/api/main.py`)
-
-| Method | Endpoint | Auth / Role | Purpose |
-|---|---|---|---|
-| `GET` | `/health` | Public | Liveness + quick DB probe (`503` on DB failure) |
-| `GET` | `/ready` | Public | Readiness + production config + DB validation |
-| `POST` | `/auth/token` | Public (rate-limited) | Verify credentials and issue signed Bearer JWT |
-| `GET` | `/auth/me` | Authenticated | Return verified user, role, and tenant context |
-| `POST` | `/users` | `admin` | Provision tenant-scoped RBAC user |
-| `GET` | `/users` | `support_manager`, `ops_lead`, `admin` | Tenant-scoped operator directory (no secret fields) |
-| `GET` | `/metrics` | Authenticated | Tenant-scoped request counts, p50/p95/max latencies, queue size |
-| `GET` | `/audit/verify` | `ops_lead`, `admin` | Verify tenant audit hash chain integrity |
-| `GET` | `/audit/logs` | `ops_lead`, `admin` | Paginated tenant audit explorer (`action`, `case_id`, `actor_id`) |
-| `GET` | `/cases`, `/cases/{id}`, `/cases/{id}/messages` | Authenticated | Tenant-scoped cases & chronological messages |
-| `GET` | `/cases/{id}/audit` | Authenticated | Chronological hash-chained audit timeline for a case |
-| `POST` | `/cases/{id}/assign` | `support_manager`, `ops_lead`, `admin` | Assign validated `SupportTeam` and/or active tenant operator |
-| `POST` | `/cases/{id}/status` | Authenticated (manager+ for P0/P1 closure) | Validated workflow transitions preserving priority & `resolved_at` |
-| `POST` | `/cases/{id}/assess`, `GET` `/cases/{id}/assessments` | Authenticated | Deterministic assessment execution & history |
-| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`, filterable) & queue summary |
-| `GET` | `/approvals` | Authenticated | Tenant-wide paginated approvals inbox + execution state |
-| `POST` | `/cases/{id}/approvals`, `GET` `/cases/{id}/approvals` | Authenticated | Idempotent `PENDING` HITL approval proposal |
-| `POST` | `/approvals/{id}/decision` | `support_manager`, `ops_lead`, `admin` | Server-enforced, anti-self-approval atomic decision (`409` duplicate, `410` expired) |
-| `POST` | `/approvals/{id}/execute`, `GET` `/cases/{id}/executions` | `support_manager`, `ops_lead`, `admin` | Idempotent execution through safe mock adapter boundary |
-
-### Eve Tools (`agent/agent/tools/`)
-
-- `list_cases`, `get_case_details`, `get_case_history`, `assess_case`, `get_priority_queue`, `get_queue_summary`
-- `request_action_approval` — HITL-gated (`approval: always()`) with client `Idempotency-Key`; records `PENDING` approvals only.
-
----
-
-## Testing, Benchmarks & Evaluations
+### Terminal 3 — Next.js Operator Dashboard (`:3000`)
 
 ```bash
-# Python full suite (PostgreSQL 16 integration, security/tenancy, audit, reliability, adapters, intelligence)
-.venv/bin/pytest -v
+cd web
+npm run dev
+```
+
+Open `http://localhost:3000/login` and sign in with the operator account created above. See [Local Development Guide](docs/development/local-development.md) for `eve dev` TUI options.
+
+---
+
+## Running with Mock Inference
+
+You can run and test QueueMind completely offline without OpenRouter credentials using Eve's deterministic `mockModel` (`agent/agent/lib/model.ts`):
+
+```bash
+# In agent/.env.local (or shell env)
+export QUEUEMIND_USE_MOCK_MODEL=1
+```
+
+- **How it differs from live inference:** `mockModel` returns deterministic scripted tool calls and responses for offline harness verification; it does **not** exercise real LLM reasoning, latency, or prompt robustness.
+- **Verify Eve is running:** `curl -fsS http://127.0.0.1:4274/eve/v1/health` returns `{"ok":true,"status":"ready",...}`.
+
+---
+
+## Running with OpenRouter
+
+1. Generate an API key in your OpenRouter account and place it only in server-side configuration (`agent/.env.local` for local runs, or root `.env` for Compose — never in `web/.env.local` or `NEXT_PUBLIC_*`):
+   ```env
+   QUEUEMIND_LLM_PROVIDER=openrouter
+   QUEUEMIND_AGENT_MODEL=meta/muse-ember-1.1:free
+   QUEUEMIND_MODEL_CONTEXT_WINDOW=1048576
+   OPENROUTER_API_KEY=sk-or-v1-...
+   QUEUEMIND_USE_MOCK_MODEL=0
+   ```
+2. Build and start Eve:
+   ```bash
+   cd agent
+   npx eve build --skip-sandbox-prewarm
+   PORT=4274 npm run start
+   ```
+3. Verify a real inference run with the separated live evaluation suite:
+   ```bash
+   cd agent
+   EVE_TELEMETRY_DISABLED=1 QUEUEMIND_EVAL_LIVE=1 npm run eval:live
+   ```
+
+---
+
+## Podman Deployment (Verified)
+
+Validated on **Podman `4.9.3`** and **`podman-compose` `1.0.6`** as a production-mode container stack with PostgreSQL 16, Alembic migrations, and authenticated dashboard/BFF/Eve traffic (note: this is a production-mode container test, not a production infrastructure deployment).
+
+Ensure root `.env` sets `POSTGRES_PASSWORD` and `QUEUEMIND_AUTH_SECRET` (>= 32 chars). If PostgreSQL is already running on host port `5432`, pass `POSTGRES_HOST_PORT=5433`.
+
+```bash
+podman --version
+podman-compose --version
+podman-compose config
+podman-compose build
+POSTGRES_HOST_PORT=5433 podman-compose up -d
+podman-compose ps
+podman-compose logs --tail=200
+```
+
+Verify running services:
+
+```bash
+curl -fsS http://127.0.0.1:8000/ready
+curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/login
+podman exec queuemind_agent_1 node -e "fetch('http://127.0.0.1:4274/eve/v1/health').then(async r=>console.log(r.status, await r.text()))"
+```
+
+Key Podman compatibility behaviors in [docker-compose.yml](docker-compose.yml) and [agent/Dockerfile](agent/Dockerfile):
+- Qualified registry prefixes (`docker.io/library/postgres:16-alpine`, `localhost/queuemind-*:latest`) prevent Podman short-name resolution errors.
+- [agent/.dockerignore](agent/.dockerignore) + `rm -rf .output .output.eve-backup-* .eve` before `npx eve build --skip-sandbox-prewarm` avoids overlayfs `EXDEV` cross-layer rename errors.
+- `CMD-SHELL` healthchecks work cleanly under `podman-compose` 1.0.6.
+- `migrate` polls PostgreSQL before running `alembic upgrade head` and exits (`Exited (0)`); `backend` polls `SELECT version_num FROM alembic_version` against repository heads (`c7d8e9f0a1b2`) before starting `uvicorn`, avoiding Podman 4.9.3's `--requires` graph bug on exited one-shot dependencies.
+
+Shutdown and cleanup:
+
+```bash
+# Non-destructive stop (retains postgres_data volume)
+podman-compose down
+```
+
+> **Warning:** `podman-compose down -v` **permanently destroys** `postgres_data` and all persisted records. See [Podman Deployment Guide](docs/deployment/podman.md) for seeding and restart details.
+
+---
+
+## Docker Deployment
+
+```bash
+docker compose config
+docker compose build
+docker compose up -d
+docker compose ps
+docker compose logs --tail=200
+```
+
+> **Verification Disclosure:** Docker Engine (`docker` CLI) is not installed on the validation host, so Docker Compose build/runtime execution has **not** been tested directly. Only Podman `4.9.3` / `podman-compose` `1.0.6` runtime verification was performed. See [Docker Deployment Guide](docs/deployment/docker.md).
+
+---
+
+## First Login and Seeded Data
+
+Inspecting [scripts/seed.py](scripts/seed.py) confirms:
+- `python -m scripts.seed` idempotently inserts **7 fictional customers, 8 complaint messages, and 7 consolidated cases (`CASE-0001`–`CASE-0007`)** into the `default` tenant (`CASE-0003` represents a safety hazard; `CASE-0001` consolidates two chronological messages).
+- **Zero default user accounts or passwords are created by `scripts.seed`.**
+
+Provision an operator account explicitly:
+
+```bash
+QUEUEMIND_INIT_PASS='<strong-password-min-8-chars>' .venv/bin/python -m scripts.create_user \
+  --username ops-admin \
+  --display-name "Operations Admin" \
+  --role admin \
+  --password-env QUEUEMIND_INIT_PASS
+```
+
+Available roles (`UserRole`):
+- `support_agent`: Read queue/cases, run assessments, propose approvals, update non-critical statuses.
+- `support_manager`: All agent permissions plus case assignment, P0/P1/`ESCALATED` closure (with reason), operator directory read (`GET /users`), approval decisions, and mock executions.
+- `ops_lead`: All manager permissions plus global `/audit/logs`, `/audit/verify`, and `/metrics`.
+- `admin`: All ops lead permissions plus user provisioning (`POST /users`).
+
+Once logged in as `admin`, create dedicated accounts via `/admin` (or `scripts.create_user`) and rotate or avoid staging/development credentials in production environments.
+
+---
+
+## Application Walkthrough
+
+1. **Login (`/login`):** Sign in with username, password, and tenant slug (`default` if omitted).
+2. **Review Queue (`/`):** Filter by priority, status, category, or search; P0 safety cases remain highlighted.
+3. **Open Case (`/cases/[caseRef]`):** Inspect summary metrics, customer identities (`Verified` vs. `Unverified`), chronological messages, and attachment metadata notices.
+4. **Inspect or Re-run Assessment:** Review deterministic evidence, missing information, score factors, and overrides, or click **Re-run Assessment**.
+5. **Assign / Update Status:** Managers+ assign support team/agent and transition statuses (`expected_status` prevents stale overwrites).
+6. **Use Eve Assistant (`/assistant`):** Query queue risks or case histories via streaming `useEveAgent`.
+7. **Propose Consequential Action:** Request an action proposal via Eve (`request_action_approval`), confirming Eve's HITL card to persist a `PENDING` FastAPI approval (no side effect occurs). *(Note: `/approvals` currently renders a route placeholder; review and execute approvals inside `/cases/[caseRef]`.)*
+8. **Human Approval & Execution (`/cases/[caseRef]`):** A **different** `support_manager`, `ops_lead`, or `admin` approves/rejects the `PENDING` record and explicitly triggers mock execution (`Idempotency-Key`, `real_side_effect=false`).
+9. **Inspect Audit History & Integrity (`/audit`, `ops_lead`/`admin`):** Filter tenant audit logs and run **Verify Hash Chain** (`GET /audit/verify`).
+10. **Manage Operators (`/admin`, `admin`):** View tenant operator directory and provision new accounts (`POST /users`).
+
+---
+
+## Testing
+
+```bash
+# 1. Python suite (unit, intelligence, RBAC/tenancy, governance, PostgreSQL 16, live stack E2E) & linter
+.venv/bin/pytest -q
 .venv/bin/ruff check .
 
-# Deterministic intelligence benchmark (32 Phase 3 baseline + 8 Phase 4 regressions)
+# 2. Backend PostgreSQL integration & live multi-service E2E tests individually
+.venv/bin/pytest tests/database/test_postgres_persistence.py -v
+.venv/bin/pytest tests/integration/test_live_stack_e2e.py -v
+
+# 3. Deterministic intelligence benchmark (40 synthetic + regression scenarios)
 .venv/bin/python -m scripts.run_benchmark
 
-# TypeScript compilation, unit tests, and Eve offline/live evaluations
+# 4. Eve agent typecheck, Node tests, build & offline mock evaluations (separate from live)
 cd agent
 npm run typecheck
+EVE_TELEMETRY_DISABLED=1 QUEUEMIND_PYTHON=../.venv/bin/python npm test
+npx eve build --skip-sandbox-prewarm
+EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --exclude-tag live --verbose
+
+# 5. Live OpenRouter evaluations (requires real credentials in agent/.env.local)
+EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=0 QUEUEMIND_EVAL_LIVE=1 npx eve eval live --max-concurrency 2 --verbose
+cd ..
+
+# 6. Next.js dashboard typecheck, lint, Vitest unit/component tests & production build
+cd web
+npm run typecheck
+npm run lint
 npm test
-EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --exclude-tag live
-npm run eval:live    # requires OPENROUTER_API_KEY + model config in agent/.env.local
+npm run build
+```
+
+See [Testing Guide](docs/development/testing.md) and [Evaluation Report](docs/development/evaluation.md).
+
+---
+
+## API & Operational Endpoints
+
+- **FastAPI System & Auth:** `GET /health`, `GET /ready`, `GET /metrics` (`ops_lead`/`admin`), `POST /auth/token`, `GET /auth/me`, `GET|POST /users`
+- **FastAPI Queue & Cases:** `GET /queue`, `GET /analytics/summary`, `GET /cases`, `GET /cases/{case_id}`, `GET /cases/{case_id}/messages`, `POST /cases/{case_id}/assess`, `GET /cases/{case_id}/assessments`, `GET /cases/{case_id}/audit`, `POST /cases/{case_id}/assign`, `POST /cases/{case_id}/status`
+- **FastAPI Approvals & Audit:** `GET /approvals`, `GET|POST /cases/{case_id}/approvals`, `POST /approvals/{approval_id}/decision`, `POST /approvals/{approval_id}/execute`, `GET /cases/{case_id}/executions`, `GET /audit/logs`, `GET /audit/verify`
+- **Eve HTTP Channel (`:4274`):** `GET|HEAD /eve/v1/health`, `GET /eve/v1/info`, `POST /eve/v1/session`, `POST /eve/v1/session/{id}`, `POST /eve/v1/session/{id}/{cancel|compact|clear|end|reset}`, `GET /eve/v1/session/{id}/stream`, `GET /eve/v1/session/{id}/descendants/stream`
+- **Next.js BFF (`:3000`):** `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `/api/backend/[...path]`, `/api/eve/[...path]`
+
+Detailed contracts and RBAC rules: [API Reference](docs/reference/api.md).
+
+---
+
+## Security Model
+
+QueueMind implements PBKDF2-HMAC-SHA256 (`600,000` iterations) passwords, HS256 JWTs (`iss="queuemind-api"`, `aud="queuemind"`, configurable TTL), `HttpOnly` + `SameSite=Lax` BFF cookies, `Origin` + `X-CSRF-Token` mutation checks, an in-memory server-side Eve token vault, four-role server-enforced RBAC with anti-self-approval, `tenant_id` scoping (`404` on cross-tenant IDOR), sliding-window rate limiting (`429`), request size limits (`413`), SHA-256 hash-chained `audit_logs`, HITL `always()` gating, prompt-injection refusal rules, and automatic secret redaction in logs and audit details.
+
+Full architecture and limits: [Security & Multi-Tenancy](docs/architecture/security.md).
+
+---
+
+## Troubleshooting
+
+Common failure modes (e.g., `/ready` `503` vs `/health` `200`, unmigrated `users` table `503`, `QUEUEMIND_PYTHON` `ENOENT`, OpenRouter context window errors, Podman short-name resolution, Eve `EXDEV` overlayfs builds, port `5432` conflicts, and failed audit checks) are documented with exact fixes in [Troubleshooting Guide](docs/reference/troubleshooting.md).
+
+---
+
+## Known Limitations
+
+- **External integrations are mocked:** All adapter executions return `real_side_effect=false`; no real refunds, order cancellations, or social posts are executed.
+- **Process-local state:** `SlidingWindowRateLimiter`, `/metrics`, and Eve's `verifiedTokenVault` reside in process memory; horizontal scaling requires Redis/shared session infrastructure.
+- **Audit immutability boundary:** SQLAlchemy ORM hooks block updates/deletes and `/audit/verify` detects tampering, but PostgreSQL database roles must revoke `UPDATE`/`DELETE` on `audit_logs` to block direct SQL modifications.
+- **Docker runtime untested:** Container tests verified Podman `4.9.3` / `podman-compose` `1.0.6` in production-mode container runs; Docker Engine remains untested on this host.
+- **Mock vs live inference:** Full-stack E2E (`test_live_stack_e2e.py`) and mock Eve evals use `QUEUEMIND_USE_MOCK_MODEL=1`; live OpenRouter LLM testing is executed separately via `eval:live`.
+
+Full list: [Known Limitations](docs/reference/limitations.md).
+
+---
+
+## Project Structure
+
+```text
+QueueMind/
+├── queuemind/          # FastAPI backend, deterministic intelligence, security, audit, DB models, mocks
+├── alembic/            # Alembic database migration environment & revisions
+├── scripts/            # CLI utilities (init_db, seed, create_user, verify_audit, run_benchmark)
+├── tests/              # Python unit, intelligence, security, governance, Postgres & E2E tests
+├── agent/              # Vercel Eve 1.11.0 agent, tools, specialist subagents, channel auth, tests & evals
+├── web/                # Next.js 16 operator dashboard & same-origin BFF
+├── docs/               # Architecture, development, deployment & reference documentation
+├── .github/workflows/  # CI pipeline (python-backend, eve-agent, nextjs-dashboard)
+├── docker-compose.yml  # Multi-service Compose stack (postgres, migrate, backend, agent, web)
+├── Dockerfile          # Backend/migrate container image
+├── pyproject.toml      # Python project & tool configuration
+├── CONTRIBUTING.md     # Development workflow & quality gates
+└── SECURITY.md         # Security boundaries & credential hygiene
 ```
 
 ---
 
-## Seed Dataset Summary (7 Consolidated Cases, 8 Messages)
+## Contribution and License
 
-| Case | Customer | Messages | Channel(s) | Category | Priority |
-|---|---|---|---|---|---|
-| `CASE-0001` | Arun Prakash | 2 (10 min apart, synthetic timestamps) | `email` | `CANCELLATION` | `P3_NORMAL` |
-| `CASE-0002` | `@divya.cooks` | 1 | `instagram` | `PRODUCT_DEFECT` | `P2_ELEVATED` |
-| `CASE-0003` | Lakshmi R. | 1 | `website_chat` | `PRODUCT_SAFETY` | `P0_CRITICAL` |
-| `CASE-0004` | Mohit Jain | 1 | `email` | `REFUND` | `P3_NORMAL` |
-| `CASE-0005` | `@techwithsam` | 1 | `x` | `FRAUD` | `P1_HIGH` |
-| `CASE-0006` | Sunita | 1 | `website_chat` | `GENERAL` | `P4_LOW` |
-| `CASE-0007` | A law firm | 1 (legal notice metadata) | `email` | `LEGAL` | `P1_HIGH` |
-
----
-
-## Deployment & Documentation
-
-- [Phase 4 Implementation Plan](docs/phase-4-implementation-plan.md)
-- [Phase 4 Security Model](docs/phase-4-security-model.md)
-- [Phase 4 Deployment & Operations Runbook](docs/phase-4-deployment.md)
-- [Phase 4 Evaluation & Hardening Report](docs/phase-4-evaluation.md)
-- [Phase 5 Stage 1 Backend Endpoints](docs/phase-5-stage-1-backend.md)
-- [Phase 5 Stage 2 Eve Channel Auth](docs/phase-5-stage-2-eve-auth.md)
-- [Phase 5 Stage 3 Frontend Foundation](docs/phase-5-stage-3-frontend-foundation.md)
-- [Phase 5 Stage 4 Queue & Case Workspace](docs/phase-5-stage-4-dashboard.md)
-- [Phase 5 Stage 5 Assistant, Audit & Admin](docs/phase-5-stage-5-assistant-audit-admin.md)
-- [Phase 5 Stage 6 Integration & Deployment Validation](docs/phase-5-stage-6-integration-deployment.md)
-
-### Implemented vs. Planned Boundaries & Known Limitations
-
-- **Implemented:** Deterministic P0–P4 intelligence, PostgreSQL 16 schema/migrations/pooling, multi-tenant isolation, RBAC & JWT auth, hash-chained audit ledger (`scripts.verify_audit`), resilient Eve HTTP client + `useEveAgent` assistant UI, Next.js BFF operator dashboard (`/`, `/cases/[caseRef]`, `/assistant`, `/audit`, `/admin`), typed non-executing mock external action adapters, structured JSON logging, and `/metrics`.
-- **Planned (Out of Scope):** Live PSP/OMS/social webhooks, distributed Redis rate limiting, PostgreSQL Row-Level Security (RLS), and OIDC/SSO.
-- **Host Note:** Docker & Compose configs (`Dockerfile`, `agent/Dockerfile`, `web/Dockerfile`, `docker-compose.yml`) are provided and statically audited, but were not runtime-executed on this host because Docker Engine is not installed. PostgreSQL 16 migrations and live multi-service E2E tests (`FastAPI + Eve + Next.js`) were executed directly against a local PostgreSQL 16.15 server.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and required checks.
+- See [SECURITY.md](SECURITY.md) for security controls and credential handling guidelines.
+- No `LICENSE` file is currently included in this repository.
