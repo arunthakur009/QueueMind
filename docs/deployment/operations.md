@@ -3,7 +3,7 @@
 ## Health, Readiness & Metrics Probes
 
 - **`GET /health`** (unauthenticated): Liveness check running `SELECT 1`. Returns `200` (`database_connected: true`) or `503`.
-- **`GET /ready`** (unauthenticated): Production readiness gate checking `validate_production_settings()`, database connectivity, and presence of all 11 required schema tables (`REQUIRED_SCHEMA_TABLES`). Returns `503` if any required table or production secret is missing.
+- **`GET /ready`** (unauthenticated): Production readiness gate checking `validate_production_settings()`, database connectivity, and presence of all 14 required schema tables (`REQUIRED_SCHEMA_TABLES`). Returns `503` if any required table or production secret is missing.
 - **`GET /metrics`** (authenticated `ops_lead` or `admin`): Tenant-scoped JSON telemetry reporting `requests_total`, `server_errors_total`, `error_rate`, `latency_ms` (`p50_ms`, `p95_ms`, `max_ms`), `queue_size`, `cases_by_priority`, `pending_approvals`, and `agent_execution_failures_total`.
 - **Eve Health (`GET /eve/v1/health` on port `4274`):** Public channel liveness returning `{"ok":true,"status":"ready",...}`.
 
@@ -31,6 +31,6 @@ On dedicated hackathon/demo deployments (where public non-production demo accoun
 2. **Triage Queue (`/`):** Review cases sorted `P0_CRITICAL` -> `P4_LOW`, filter by priority/status/category/search, and monitor KPIs.
 3. **Investigate Case (`/cases/[caseRef]`):** Review customer identities (distinguishing verified vs unverified social handles), chronological messages, attachment metadata notices, and deterministic evidence/missing-info fields.
 4. **Re-run Assessment / Triage:** Trigger `Re-run Assessment`, assign team/operator (`support_manager`+ only), or advance workflow status (`P0`/`P1`/`ESCALATED` closure requires `support_manager`+ and a reason).
-5. **Eve Assistant (`/assistant`):** Ask triage or history questions via streaming `useEveAgent` (or delegate order/refund/installation/service-history verification to read-only `verification_specialist`); confirm any `request_action_approval` HITL card to create a `PENDING` approval in FastAPI.
-6. **Approve & Execute (`/cases/[caseRef]`):** Sign in as a **different** `support_manager`, `ops_lead`, or `admin` (`demo-manager` / `demo-ops` / `demo-admin`), approve/reject the `PENDING` proposal from `demo-agent`, and explicitly trigger mock adapter execution (`Idempotency-Key`, `real_side_effect=false`).
+5. **Eve Assistant (`/assistant`):** Ask triage or history questions via streaming `useEveAgent`, delegate read-only record checks (`verification_specialist`), or generate evidence-grounded customer response drafts (`response_drafting_specialist`); confirm any `request_action_approval` HITL card to create a `PENDING` approval in FastAPI.
+6. **Approve & Execute (`/cases/[caseRef]`):** Sign in as a **different** `support_manager`, `ops_lead`, or `admin` (`demo-manager` / `demo-ops` / `demo-admin`), approve/reject `PENDING` proposals or response drafts from `demo-agent`, and explicitly trigger simulated mock execution/delivery (`Idempotency-Key`, `real_side_effect=false`).
 7. **Audit & Admin (`/audit`, `/admin`):** `ops_lead`/`admin` (`demo-ops`, `demo-admin`) inspect global logs and verify hash integrity (`GET /audit/verify`); `admin` (`demo-admin`) provisions new tenant operators.

@@ -20,7 +20,7 @@ Run all three component checks matching [.github/workflows/ci.yml](.github/workf
 # 2. Eve agent typecheck, tests, build & offline mock evals
 cd agent
 npm run typecheck
-EVE_TELEMETRY_DISABLED=1 QUEUEMIND_PYTHON=../.venv/bin/python npm test
+EVE_TELEMETRY_DISABLED=1 npm test
 npx eve build --skip-sandbox-prewarm
 EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --exclude-tag live
 cd ..

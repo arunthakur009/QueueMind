@@ -31,7 +31,7 @@ Inspect runtime configuration status (without exposing secrets) via `GET /intake
 - **Forbidden Untrusted Payload Fields:** Intake endpoints reject client-supplied `identity_verified`, `tenant_id`, `tenant_slug`, `customer_id`, `customer_email`, and `customer_phone` overrides.
 - **Tenant Isolation:** Every webhook resolves tenant ownership solely from server-side maps (`email_tenant_recipient_map`, `instagram_account_tenant_map`, `x_account_tenant_map`, or signed session/JWT claims). Unknown or unmapped account IDs are rejected with HTTP `422`.
 - **Anonymous Web Chat:** Anonymous visitors get an isolated `webchat:<conversation_id>` identity (`identity_verified=False`). Supplying `claimed_contact_email` or `claimed_contact_phone` stores only unverified metadata and never merges into an existing verified customer.
-- **Email Auth Check:** Even with a valid `X-QueueMind-Signature`, `identity_verified=True` requires `auth_results.spf == "pass"` and `auth_results.dkim == "pass"` when `QUEUEMIND_EMAIL_REQUIRE_AUTH_PASS=true` (default). Failed auth emails stay isolated as `unverified-email:<event_id>`.
+- **Email Auth Check:** Even with a valid `X-QueueMind-Signature`, `identity_verified=True` requires strict identity binding: `spf == "pass"`, `dkim == "pass"`, `dmarc == "pass"`, domain alignment between `From` domain and `dkim_domain` (plus `spf_domain` when provided), not forwarded/resent, and no display-name email impersonation. Forwarded, unaligned, or failed-auth emails stay isolated as `unverified-email:<event_id>`.
 - **Social Channels:** Instagram and X messages remain `identity_verified=False` regardless of follower count or contact details written inside message text.
 
 ---
@@ -41,8 +41,8 @@ Inspect runtime configuration status (without exposing secrets) via `GET /intake
 Validated in `queuemind/intake/attachments.py`:
 
 - Configurable limits: `QUEUEMIND_INTAKE_MAX_ATTACHMENTS` (default `5`), `QUEUEMIND_INTAKE_MAX_ATTACHMENT_BYTES` (default `10485760`), and `QUEUEMIND_INTAKE_ALLOWED_ATTACHMENT_MIMES`.
-- Safe extensions only: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.txt`. Executable/script/markup formats (`.exe`, `.sh`, `.html`, `.svg`, `.js`, `.php`, `.py`, etc.) and dotfiles are rejected.
-- Path traversal (`..`, `/`, `\`, encoded slashes, null bytes) and inline binary blobs (`content`, `content_bytes`, `data_base64`) are rejected.
+- Safe extensions only: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.txt`. Executable/script/markup/archive formats (`.exe`, `.sh`, `.html`, `.svg`, `.js`, `.php`, `.py`, `.zip`, `.rar`, `.7z`, etc.), double extensions (e.g., `.png.pdf`), and dotfiles are rejected.
+- Path traversal (`..`, `/`, `\`, encoded slashes, Unicode confusable slashes, null bytes), private/local download URLs (SSRF guard), and inline binary blobs (`content`, `content_bytes`, `data_base64`) are rejected.
 - Declared MIME types are cross-checked independently against file extensions; metadata is stored with `content_supplied=false` and `intake_validated=true` (attachment content is never passed into LLM context).
 
 ---

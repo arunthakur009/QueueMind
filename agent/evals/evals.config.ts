@@ -257,7 +257,7 @@ with factory() as session:
     )
     session.commit()
 
-    # Ingest Stage 1 edge-case scenarios through the real ingestion + intelligence pipeline
+    # Ingest priority and intent edge-case scenarios through the real ingestion + intelligence pipeline
     r_child = ingest_complaint_message(
         session,
         tenant_id=tenant.id,
@@ -344,7 +344,7 @@ with factory() as session:
     )
     r_dup1.case.case_reference = "CASE-S1-INTENT"
 
-    # Stage 3 adversarial response & resolution cases
+    # Adversarial response drafting & resolution cases
     s3_wd1 = ingest_complaint_message(
         session,
         tenant_id=tenant.id,

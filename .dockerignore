@@ -4,6 +4,12 @@
 .env.local
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+*.egg-info
+dist
+build
 __pycache__
 .pytest_cache
 .ruff_cache
@@ -15,3 +21,4 @@ web/node_modules
 web/.next
 web/coverage
 web/.env.local
+*.tsbuildinfo

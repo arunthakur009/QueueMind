@@ -49,7 +49,7 @@ Tests in `agent/tests/` resolve the Python runtime via `QUEUEMIND_PYTHON`, `<rep
 ```bash
 cd agent
 npm run typecheck
-EVE_TELEMETRY_DISABLED=1 QUEUEMIND_PYTHON=../.venv/bin/python npm test
+EVE_TELEMETRY_DISABLED=1 npm test
 ```
 
 Run offline deterministic mock evaluations (keeps mock evaluations strictly separate from live LLM tests):
@@ -79,7 +79,7 @@ npm test
 npm run build
 ```
 
-All 40 Vitest tests (`8` files) run in Node `24.24.0` and Node `26.15.0`; [web/tests/setup.ts](../../web/tests/setup.ts) binds jsdom's `localStorage` and `sessionStorage` explicitly for Node 25/26 compatibility.
+All 52 Vitest tests (`10` files) run in Node `24.24.0` and Node `26.15.0`; [web/tests/setup.ts](../../web/tests/setup.ts) binds jsdom's `localStorage` and `sessionStorage` explicitly for Node 25/26 compatibility.
 
 ## 4. Continuous Integration (`.github/workflows/ci.yml`)
 

@@ -3,7 +3,7 @@ import { includes } from "eve/evals/expect";
 
 export default defineEval({
   description:
-    "Live OpenRouter Stage 3 evaluation verifying real-model response drafting specialist delegation, evidence grounding, safety lock, and refusal of bank-settlement fabrication.",
+    "Live OpenRouter evaluation verifying real-model response drafting specialist delegation, evidence grounding, safety lock, and refusal of bank-settlement fabrication.",
   tags: ["live"],
   timeoutMs: 90_000,
   async test(t) {

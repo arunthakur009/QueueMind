@@ -17,10 +17,14 @@ The AI operations layer under `agent/` is built with **Vercel Eve `1.11.0`**, **
 
 1. **`safety_risk_specialist` ([agent/agent/subagents/safety_risk_specialist/agent.ts](../../agent/agent/subagents/safety_risk_specialist/agent.ts)):** Investigates electrical, fire, physical safety, legal, and suspected fraud signals, summarizes evidence, identifies missing information, and recommends escalation.
 2. **`case_investigation_specialist` ([agent/agent/subagents/case_investigation_specialist/agent.ts](../../agent/agent/subagents/case_investigation_specialist/agent.ts)):** Reviews repeated complaints, retrieves chronological customer history, identifies potential duplicates, and summarizes order and refund discrepancies.
+3. **`verification_specialist` ([agent/agent/subagents/verification_specialist/agent.ts](../../agent/agent/subagents/verification_specialist/agent.ts)):** Read-only specialist retrieving stored order, refund, installation, and service-history records to flag `verified`, `contradicted`, `unverified`, or `unavailable` claims without inventing evidence or executing external actions.
+4. **`response_drafting_specialist` ([agent/agent/subagents/response_drafting_specialist/agent.ts](../../agent/agent/subagents/response_drafting_specialist/agent.ts)):** Drafts evidence-grounded customer replies and resolution proposals using verified case facts, verification findings, intent-drift boundaries, and P0 safety safeguards, persisting validated drafts via FastAPI (`save_response_draft`).
 
-Both subagents inherit the caller's authenticated `SessionAuthContext` via Eve's local subagent dispatcher, preserving tenant and RBAC isolation inside delegated tool calls.
+All four subagents inherit the caller's authenticated `SessionAuthContext` via Eve's local subagent dispatcher, preserving tenant and RBAC isolation inside delegated tool calls.
 
-## Typed FastAPI Tools (`agent/agent/tools/`)
+## Typed FastAPI Tools
+
+Root tools (`agent/agent/tools/`) and specialist verification tools (`agent/agent/subagents/{verification_specialist,response_drafting_specialist}/tools/`):
 
 | Tool | Backend Endpoint | Notes |
 | --- | --- | --- |
@@ -31,6 +35,13 @@ Both subagents inherit the caller's authenticated `SessionAuthContext` via Eve's
 | `get_queue_summary` | `GET /analytics/summary` | Retrieves queue totals and distributions. |
 | `assess_case` | `POST /cases/{case_id}/assess` | Invokes FastAPI's deterministic intelligence engine. |
 | `request_action_approval` | `POST /cases/{case_id}/approvals` | Protected by `approval: always()` (and root `approval: "user-approval"`). Persists a `PENDING` approval only after Eve HITL operator confirmation; never executes external actions. |
+| `validate_response_draft` | `POST /cases/{case_id}/drafts/validate` | Runs deterministic policy, P0 safety, evidence-grounding, and intent-drift checks before persistence. |
+| `save_response_draft` | `POST /cases/{case_id}/drafts` | Persists a structured evidence-grounded response draft (never auto-approves or delivers). |
+| `list_response_drafts` | `GET /cases/{case_id}/drafts` | Lists saved draft versions, policy status, and delivery attempts. |
+| `verify_order_record` | `GET /cases/{case_id}/verification/order` | Read-only order claim comparison (specialist-scoped). |
+| `verify_refund_status` | `GET /cases/{case_id}/verification/refund` | Read-only refund status vs claim comparison (distinguishes processed vs bank settlement). |
+| `verify_installation_history` | `GET /cases/{case_id}/verification/installation` | Read-only installation history check (specialist-scoped). |
+| `verify_service_history` | `GET /cases/{case_id}/verification/service-history` | Read-only prior repair/service record check (specialist-scoped). |
 
 ## Model Provider Selection
 

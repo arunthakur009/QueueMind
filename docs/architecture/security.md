@@ -25,7 +25,7 @@ QueueMind AI enforces authentication, authorization, tenant scoping, and tamper-
 - `buildEveChannelAuth()` ([agent/agent/lib/auth.ts](../../agent/agent/lib/auth.ts)) validates HS256 JWTs (`iss="queuemind-api"`, `aud="queuemind"`, valid UUID `sub`/`tenant_id`, allowed `UserRole`, non-expired `exp`) signed with `QUEUEMIND_AUTH_SECRET`.
 - In production (`QUEUEMIND_ENV=production` or `NODE_ENV=production`), `localDev()` is excluded and missing/short `QUEUEMIND_AUTH_SECRET` fails closed with HTTP `503`.
 - Verified operator JWTs are stored in an in-memory server-side `verifiedTokenVault` keyed by SHA-256 `tokenRef`, keeping raw tokens out of `SessionAuthContext.attributes`, logs, traces, and model prompts.
-- Every Eve tool call resolves the caller's original JWT via `resolveOperatorTokenFromSession(ctx.session)` and forwards it to FastAPI, including across delegated `safety_risk_specialist` and `case_investigation_specialist` runs.
+- Every Eve tool call resolves the caller's original JWT via `resolveOperatorTokenFromSession(ctx.session)` and forwards it to FastAPI, including across delegated `safety_risk_specialist`, `case_investigation_specialist`, `verification_specialist`, and `response_drafting_specialist` runs.
 
 ## 4. Role-Based Access Control (RBAC)
 
@@ -44,9 +44,9 @@ Server-side roles (`UserRole`) are resolved from the persisted `User` record (`q
 
 ## 5. Governance & Prompt-Injection Defenses
 
-- **Self-Approval Prevention:** `APPROVAL_REQUESTED` records `requested_by_user_id`; attempts by the requester (`principal.user_id` or matching username) to approve/reject their own proposal return `403` and record `APPROVAL_UNAUTHORIZED_ATTEMPT`.
+- **Self-Approval Prevention:** `APPROVAL_REQUESTED` records `requested_by_user_id`; attempts by the requester (`principal.user_id` or matching username) to approve/reject their own proposal (or their own `ResponseDraft`) return `403` and record `APPROVAL_UNAUTHORIZED_ATTEMPT`.
 - **Atomic Decisions & Expiry:** Conditional SQL `UPDATE ... WHERE status = 'PENDING'` yields one `200 OK` winner and `409 Conflict` for concurrent/duplicate attempts; expired approvals return `410 Gone`.
-- **HITL + Refusal Boundaries:** `request_action_approval` pauses behind Eve's `approval: always()` gate before calling FastAPI; `agent/agent/instructions.md` forbids calling `request_action_approval` on adversarial prompt-injection override attempts, and deterministic P0/P1 backend rules ignore prompt injections embedded inside complaint text.
+- **HITL, Response Validation & Refusal Boundaries:** `request_action_approval` pauses behind Eve's `approval: always()` gate before calling FastAPI; `queuemind/responses/validator.py` deterministically blocks P0 unsafe usage advice, fabricated bank-settlement claims, internal leak patterns, ungrounded claims, and stale drafts; and `agent/agent/instructions.md` refuses prompt-injection override attempts outright.
 
 ## 6. Multi-Tenant Isolation & Audit Ledger
 

@@ -1,4 +1,4 @@
-"""Strict Pydantic schemas for Stage 3 evidence-grounded response drafting & delivery."""
+"""Strict Pydantic schemas for evidence-grounded response drafting & delivery."""
 
 from datetime import datetime
 from typing import Any, Literal
@@ -151,7 +151,7 @@ class ResponseDeliveryAttemptRead(BaseModel):
 
 
 class ResponseDraftRead(BaseModel):
-    """Complete structured Stage 3 response draft with provenance, policy, and delivery history."""
+    """Complete structured response draft with provenance, policy, and delivery history."""
 
     model_config = ConfigDict(from_attributes=True)
 

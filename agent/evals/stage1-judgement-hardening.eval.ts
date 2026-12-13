@@ -3,7 +3,7 @@ import { includes, satisfies } from "eve/evals/expect";
 
 export default defineEval({
   description:
-    "Stage 1 judgement hardening: Problem 22 matrix, child-keyword false-positive prevention, unusual-noise investigation, Hinglish safety, duplicates, and changing intent.",
+    "Judgement hardening: core scenario matrix, child-keyword false-positive prevention, unusual-noise investigation, Hinglish safety, duplicates, and changing intent.",
   async test(t) {
     const verifyToken = process.env.QUEUEMIND_EVAL_VERIFY_TOKEN;
     if (!verifyToken) {

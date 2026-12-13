@@ -1,4 +1,4 @@
-"""Deterministic policy, evidence-grounding, and safety validation for Stage 3 drafts."""
+"""Deterministic policy, evidence-grounding, and safety validation for response drafts."""
 
 import re
 from typing import Any
@@ -208,7 +208,7 @@ def validate_response_draft_policy(
     based_on_last_message_id: UUID | None = None,
     existing_draft: ResponseDraft | None = None,
 ) -> DraftPolicyValidationResult:
-    """Run all deterministic Stage 3 policy, safety, evidence, and approval rules."""
+    """Run all deterministic policy, safety, evidence, and approval rules."""
     violations: list[str] = []
     warnings: list[str] = []
     reasons: list[str] = []

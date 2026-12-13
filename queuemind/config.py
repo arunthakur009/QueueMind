@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     auth_require_issuer_audience: bool = False
     enable_demo_users: bool = False
 
-    # Multi-channel complaint intake (Stage 2)
+    # Multi-channel complaint intake
     webchat_signing_secret: str | None = None
     webchat_token_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     webchat_max_message_chars: int = Field(default=4000, ge=50, le=50000)

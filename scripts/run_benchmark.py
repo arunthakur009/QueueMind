@@ -1,4 +1,4 @@
-"""Run the deterministic intelligence benchmark and print Phase 3 & Phase 4 metrics.
+"""Run the deterministic intelligence benchmark and print baseline & regression metrics.
 
 Usage:
     python -m scripts.run_benchmark

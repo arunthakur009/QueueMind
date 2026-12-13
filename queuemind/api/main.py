@@ -1767,7 +1767,7 @@ def create_app() -> FastAPI:
         return _run_case_verification(case_id, principal, session, verify_service_history)
 
     # ------------------------------------------------------------------
-    # Stage 3: Evidence-grounded response drafts, approvals & delivery
+    # Evidence-grounded response drafts, approvals & delivery
     # ------------------------------------------------------------------
     def _raise_draft_error(exc: Exception):
         if isinstance(exc, DraftNotFoundError):
@@ -1984,7 +1984,7 @@ def create_app() -> FastAPI:
             _raise_draft_error(exc)
 
     # ------------------------------------------------------------------
-    # Stage 2: Multi-channel complaint intake & webhooks
+    # Multi-channel complaint intake & webhooks
     # ------------------------------------------------------------------
     webchat_adapter = WebChatIntakeAdapter()
     email_adapter = InboundEmailAdapter()

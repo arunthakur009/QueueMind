@@ -685,7 +685,7 @@ export function ResponseDraftWorkspace({
               <div className="border-t border-slate-200 pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-600">
-                    Delivery Mode: <strong>Simulated Mock Adapter Only</strong> (real customers are not contacted in Stage 3)
+                    Delivery Mode: <strong>Simulated Mock Adapter Only</strong> (external customer channels are simulated)
                   </span>
                   {activeDraft.status !== "SENT" ? (
                     <button

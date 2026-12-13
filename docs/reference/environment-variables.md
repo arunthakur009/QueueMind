@@ -31,7 +31,7 @@ Every environment variable below was verified against `queuemind/config.py`, `ag
 | `QUEUEMIND_WEBCHAT_DEFAULT_TENANT_SLUG` | Server-assigned tenant slug for anonymous web chat sessions | Optional | `default` | `default` | No |
 | `QUEUEMIND_INTAKE_WEBHOOK_RATE_LIMIT_REQUESTS` | Max `/intake/webhooks/*` requests per client per window | Optional | `120` | `120` | No |
 | `QUEUEMIND_EMAIL_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-QueueMind-Signature` on `/intake/webhooks/email` | Required for inbound email | None | Secret string | **Yes** |
-| `QUEUEMIND_EMAIL_REQUIRE_AUTH_PASS` | Require `spf=pass` and `dkim=pass` to mark inbound email senders verified | Optional | `true` | `true` | No |
+| `QUEUEMIND_EMAIL_REQUIRE_AUTH_PASS` | Require aligned `spf=pass`, `dkim=pass`, `dmarc=pass` (non-forwarded, non-impersonated) to mark email senders verified | Optional | `true` | `true` | No |
 | `QUEUEMIND_EMAIL_TENANT_RECIPIENT_MAP` | JSON map of `{recipient_email: tenant_slug}` | Required for inbound email | `{}` | `{"support@example.com":"default"}` | No |
 | `QUEUEMIND_INSTAGRAM_APP_SECRET` | Meta App Secret verifying `X-Hub-Signature-256` | Required for live Instagram | None | Meta App Secret | **Yes** |
 | `QUEUEMIND_INSTAGRAM_VERIFY_TOKEN` | Meta webhook `hub.verify_token` challenge secret | Required for live Instagram | None | Random verify token | **Yes** |

@@ -13,6 +13,9 @@ build/
 .env.*
 !.env.example
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
@@ -22,9 +25,17 @@ build/
 .coverage
 htmlcov/
 
-# Next.js Web Dashboard
+# Node, Eve & Next.js
+node_modules/
+agent/node_modules/
+agent/.eve/
+agent/.output/
+agent/.env.*
+!agent/.env.example
 web/node_modules/
 web/.next/
 web/out/
 web/coverage/
+web/.env.*
+!web/.env.example
 *.tsbuildinfo

@@ -28,12 +28,12 @@ flowchart LR
 ## Service Boundaries
 
 1. **FastAPI Backend ([queuemind/api/main.py](../../queuemind/api/main.py)):**
-   - Runs the deterministic complaint intelligence engine (`queuemind/intelligence/`).
+   - Runs the deterministic complaint intelligence engine (`queuemind/intelligence/`), multi-channel intake (`queuemind/intake/`), read-only verification helpers (`queuemind/verification/`), and evidence-grounded response draft lifecycle & simulated delivery (`queuemind/responses/`).
    - Enforces PBKDF2-HMAC-SHA256 passwords, HS256 JWT validation, four-role RBAC, tenant isolation, rate limiting, and hash-chained audit logging.
-   - Exposes readiness/health/metrics endpoints and non-executing mock integration adapters (`queuemind/integrations/`).
+   - Exposes readiness/health/metrics endpoints and non-executing mock integration adapters (`queuemind/integrations/`, `queuemind/responses/delivery.py`).
 2. **Vercel Eve Agent Runtime ([agent/](../../agent/README.md)):**
    - Exposes the Eve HTTP channel (`/eve/v1/*`) on port `4274` using HS256 JWT channel authentication ([agent/agent/channels/eve.ts](../../agent/agent/channels/eve.ts)).
-   - Coordinates the root Operations Agent and two specialist subagents (`safety_risk_specialist`, `case_investigation_specialist`) over 7 typed FastAPI tools.
+   - Coordinates the root Operations Agent and four specialist subagents (`safety_risk_specialist`, `case_investigation_specialist`, `verification_specialist`, `response_drafting_specialist`) backed by typed FastAPI tools (`agent/agent/tools/` and subagent tools).
    - Pauses consequential proposals (`request_action_approval`) behind Eve's native HITL approval gate (`approval: "user-approval"` + `always()`).
 3. **Next.js Operator Dashboard & BFF ([web/](../../web/README.md)):**
    - Serves operator views (`/`, `/cases/[caseRef]`, `/assistant`, `/audit`, `/admin`, `/login`) on port `3000`.

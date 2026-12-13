@@ -8,7 +8,7 @@ For system-wide setup and architecture, see the [Root README](../README.md) and 
 
 - `/login`: Operator sign-in (`POST /api/auth/login`) with optional tenant slug.
 - `/`: Priority-ordered complaint queue (`P0_CRITICAL`–`P4_LOW`), KPI strip, URL-synced filters, search debounce, and P0 safety highlighting.
-- `/cases/[caseRef]`: Consolidated case workspace with customer verification status, chronological messages, deterministic risk breakdown, assignment, optimistic-locked status updates, approval decisions/mock executions, and case audit timeline.
+- `/cases/[caseRef]`: Consolidated case workspace with customer verification status, chronological messages, deterministic risk breakdown, read-only order/refund/installation/service-history verification panels, evidence-grounded response drafting & simulated delivery controls, assignment, optimistic-locked status updates, approval decisions/mock executions, and case audit timeline.
 - `/assistant`: Native `useEveAgent` (`eve/react`) streaming copilot with session continuity (`sessionStorage` cursor only, never JWTs) and interactive Eve HITL confirmation cards.
 - `/audit` (`ops_lead`, `admin`): Global server-paginated audit explorer (`GET /audit/logs`) and cryptographic hash-chain verifier (`GET /audit/verify`).
 - `/admin` (`admin`): Tenant operator directory (`GET /users`) and user provisioning (`POST /users`).

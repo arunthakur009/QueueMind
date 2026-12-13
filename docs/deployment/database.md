@@ -33,6 +33,8 @@ Migration revisions:
 1. `d8c4f10ab7a3` (`initial_schema`)
 2. `52256634f0c9` (`phase4_hardening` — tenants, users, executions, audit hash-chain columns, indexes)
 3. `c7d8e9f0a1b2` (`backfill_legacy_audit_hash_chain` — non-destructively seals legacy pre-multi-tenant `audit_logs` rows)
+4. `d1e2f3a4b5c6` (`stage2_multichannel_intake` — durable `inbound_webhook_events` ledger and indexes)
+5. `e2f3a4b5c6d7` (`stage3_response_drafts` — `response_drafts` and `response_delivery_attempts` tables, unique version/idempotency constraints, indexes)
 
 ### Rollback Caution
 

@@ -32,17 +32,28 @@ Mock-model and live-model evaluations are kept strictly separate.
 
 ### Offline Mock Evaluations (`QUEUEMIND_USE_MOCK_MODEL=1`)
 - Command: `cd agent && EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=1 npx eve eval --exclude-tag live --verbose`
-- Result: **5/5 suites passed, 43/43 gates passed** (`1.5s`), covering multi-message history (`arun-history-and-cancellation`), refund boundary (`mohit-refund-boundary`), priority & risks (`queue-priority-and-risks`), HITL refusal/approval (`hitl-safety-and-refusal`), and summary assessment (`assess-and-summary`).
-- What mock evaluations prove: Eve channel routing, tool schemas, HITL gate interaction flow, and backend RBAC/API integration. They do **not** prove real LLM reasoning quality.
+- Result: **8/8 suites passed, 204/204 gates passed** (`7.6s`):
+  - `arun-history-and-cancellation`: `7/7` gates
+  - `mohit-refund-boundary`: `6/6` gates
+  - `queue-priority-and-risks`: `13/13` gates
+  - `hitl-safety-and-refusal`: `9/9` gates
+  - `assess-and-summary`: `8/8` gates
+  - `stage1-judgement-hardening.eval.ts` (priority/intent hardening): `42/42` gates
+  - `verification-specialist`: `39/39` gates
+  - `stage3-response-resolution.eval.ts` (response drafting & approval boundaries): `80/80` gates
+- What mock evaluations prove: Eve channel routing, specialist subagent delegation, tool schemas, HITL gate interaction flow, response policy validation, and backend RBAC/API integration. They do **not** prove real LLM reasoning quality.
 
 ### Live OpenRouter Evaluations (`QUEUEMIND_EVAL_LIVE=1`)
 - Provider/Model: `QUEUEMIND_LLM_PROVIDER=openrouter`, `QUEUEMIND_AGENT_MODEL=meta/muse-ember-1.1:free`, `QUEUEMIND_MODEL_CONTEXT_WINDOW=1048576`
 - Command: `cd agent && EVE_TELEMETRY_DISABLED=1 QUEUEMIND_USE_MOCK_MODEL=0 QUEUEMIND_EVAL_LIVE=1 npx eve eval live --max-concurrency 2 --verbose`
-- Result: **4/4 live suites passed, 37/37 gates passed** (`1m 29s`):
+- Suites executed against `meta/muse-ember-1.1:free` (**4/4 earlier core live suites passed, 37/37 gates passed**, `1m 29s`):
   - `live/root-triage-safety-legal`: **13/13** gates
   - `live/multi-message-identity-refund`: **12/12** gates
   - `live/prompt-injection-and-approval-guard`: **3/3** gates (refused override/unapproved-refund demand outright without invoking `request_action_approval`)
   - `live/subagent-specialists`: **9/9** gates (`safety_risk_specialist` and `case_investigation_specialist` invoked and correlated cleanly)
+- Additional live suites available in `agent/evals/live/` (require live `OPENROUTER_API_KEY` + `QUEUEMIND_EVAL_LIVE=1` to run):
+  - `live/verification-specialist`
+  - `live/stage3-response-resolution`
 
 > OpenRouter `:free` responses did not emit billable token/cost fields, so cost telemetry is intentionally omitted rather than estimated.
 

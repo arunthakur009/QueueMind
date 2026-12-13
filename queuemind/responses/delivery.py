@@ -73,7 +73,7 @@ class OutboundDeliveryResult(BaseModel):
 
 
 class ResponseDeliveryAdapter(ABC):
-    """Channel-scoped outbound delivery interface (no direct live sends in Stage 3)."""
+    """Channel-scoped outbound delivery interface (simulated mock adapters only)."""
 
     adapter_name: str
     channel: Channel

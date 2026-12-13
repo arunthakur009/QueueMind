@@ -7,13 +7,17 @@ The Python backend (`queuemind/`) is the system of record for complaint intellig
 | Package | Responsibility |
 | --- | --- |
 | `queuemind/api/` | FastAPI application factory (`create_app`), middleware (correlation IDs, payload limits, rate limiting), exception handlers, and HTTP routes. |
-| `queuemind/intelligence/` | Deterministic complaint classifier, risk detector, priority engine, decision explainer, and `assess_case` persistence service. |
+| `queuemind/intelligence/` | Deterministic complaint classifier, risk detector, priority engine, decision explainer, intent-change guard (`intent_guard.py`), and `assess_case` persistence service. |
+| `queuemind/ingestion/` | Deterministic message deduplication, verified-only identity resolution, and cross-channel case linking (`ingest_complaint_message`). |
+| `queuemind/intake/` | Multi-channel adapters (`webchat.py`, `email.py`, `instagram.py`, `x_adapter.py`), cryptographic webhook verification, attachment metadata policy (`attachments.py`), and durable inbox ledger (`inbound_webhook_events`). |
+| `queuemind/verification/` | Read-only backend record verification helpers comparing claims against stored order, refund, installation, and service-history records. |
+| `queuemind/responses/` | Evidence-grounded response draft policy validator (`validator.py`), lifecycle & approval synchronization (`service.py`), and simulated mock delivery dispatcher (`delivery.py`). |
 | `queuemind/security/` | PBKDF2-HMAC-SHA256 password hashing, HS256 JWT issuance/verification, RBAC dependencies, rate limiting, and user provisioning. |
 | `queuemind/audit/` | SHA-256 hash-chained `AuditLog` writer, secret redaction, SQLAlchemy ORM mutation guards, and chain verifier. |
 | `queuemind/integrations/` | Typed adapter contracts (`PaymentRefundAdapter`, `OrderManagementAdapter`, `SocialResponseAdapter`) backed strictly by non-executing mock adapters (`real_side_effect=False`). |
 | `queuemind/observability/` | Structured single-line JSON logger with secret sanitization and thread-safe in-memory latency/queue metrics registry. |
 | `queuemind/db/` | SQLAlchemy 2.x models, engine/pool configuration, session factories, and tenant-aware helpers. |
-| `queuemind/schemas/` | Pydantic v2 validation schemas for API payloads, cases, complaints, customers, governance, and risk assessments. |
+| `queuemind/schemas/` | Pydantic v2 validation schemas for API payloads, cases, complaints, customers, governance, responses, and risk assessments. |
 | `queuemind/benchmarks/` | Labeled synthetic and regression scenarios (`SYNTHETIC_SCENARIOS`, `PHASE4_REGRESSION_SCENARIOS`) plus evaluation metrics (`evaluator.py`). |
 
 ## Deterministic Complaint Intelligence Engine

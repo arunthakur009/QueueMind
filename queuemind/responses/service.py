@@ -1,4 +1,4 @@
-"""Persistent Stage 3 response draft lifecycle, approval sync, and intent-drift guard."""
+"""Evidence-grounded response draft lifecycle, approval sync, and intent-drift guard."""
 
 from typing import Any
 from uuid import UUID
@@ -53,7 +53,7 @@ _OPEN_DRAFT_STATUSES: tuple[DraftStatus, ...] = (
 
 
 class DraftError(RuntimeError):
-    """Base error for Stage 3 draft lifecycle operations."""
+    """Base error for response draft lifecycle operations."""
 
 
 class DraftNotFoundError(DraftError):
@@ -833,7 +833,7 @@ def decide_response_draft(
             + "; ".join(revalidation.violations)
         )
 
-    # Also enforce Stage 1 intent guard explicitly if draft has fulfillment proposal
+    # Also enforce intent guard explicitly if draft has fulfillment proposal
     if decision == "APPROVED" and draft.resolution_proposal:
         action_val = draft.resolution_proposal.get("proposed_action")
         guard_action = (

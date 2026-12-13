@@ -3,7 +3,7 @@ import { includes } from "eve/evals/expect";
 
 export default defineEval({
   description:
-    "Stage 3 response drafting specialist: covers all 7 original cases, multilingual drafting, verification contradictions, intent shifts, P0 lock, prompt injections, and approval refusal boundaries.",
+    "Response drafting specialist: covers all 7 core cases, multilingual drafting, verification contradictions, intent shifts, P0 lock, prompt injections, and approval refusal boundaries.",
   timeoutMs: 120_000,
   async test(t) {
     const verifyToken = process.env.QUEUEMIND_EVAL_VERIFY_TOKEN;

@@ -1,4 +1,4 @@
-"""Stage 3 evidence-grounded response validation, lifecycle, and delivery boundary."""
+"""Evidence-grounded response validation, lifecycle, and delivery boundary."""
 
 from queuemind.responses.delivery import (
     MockEmailDeliveryAdapter,
