@@ -1,16 +1,7 @@
-import { PlaceholderScreen } from "@/components/PlaceholderScreen";
+import { AssistantWorkspace } from "@/components/assistant/AssistantWorkspace";
 
-export default function AssistantPlaceholderPage() {
-  return (
-    <PlaceholderScreen
-      title="QueueMind Eve Assistant"
-      subtitle="Interactive streaming operations assistant wired through the same-origin Eve BFF proxy."
-      stageNote="Eve React integration (useEveAgent with baseUrl '/api' + X-CSRF-Token) streams NDJSON events over /api/eve/v1/* with the operator's HttpOnly JWT forwarded server-side."
-      endpointSummary={[
-        "GET /api/eve/v1/health",
-        "POST /api/eve/v1/session",
-        "GET /api/eve/v1/session/{sessionId}/stream (NDJSON unbuffered pass-through)",
-      ]}
-    />
-  );
+export const dynamic = "force-dynamic";
+
+export default function AssistantPage() {
+  return <AssistantWorkspace />;
 }

@@ -1,0 +1,9 @@
+.git
+node_modules
+.output
+.output.eve-backup-*
+.eve
+.env
+.env.*
+!.env.example
+*.log

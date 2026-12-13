@@ -3,6 +3,9 @@ import type {
   ApprovalRead,
   AssessCaseResponse,
   AuditLogDetailRead,
+  AuditLogFilters,
+  AuditLogListResponse,
+  AuditVerificationResponse,
   CaseAssignRequest,
   CaseDetailResponse,
   CaseRead,
@@ -14,6 +17,8 @@ import type {
   QueueSummaryResponse,
   SafeLoginResponse,
   SafeMeResponse,
+  UserCreateRequest,
+  UserListFilters,
   UserRead,
 } from "./types";
 
@@ -68,7 +73,7 @@ export function buildClientMutationHeaders(extra?: HeadersInit): Headers {
   return headers;
 }
 
-function generateCorrelationId(): string {
+export function generateCorrelationId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
@@ -225,10 +230,13 @@ export async function fetchCaseAudit(
 }
 
 export async function fetchTenantUsers(
-  options: { isActive?: boolean; limit?: number; offset?: number } = {},
+  options: UserListFilters = {},
   signal?: AbortSignal,
 ): Promise<UserRead[]> {
   const params = new URLSearchParams();
+  if (options.role !== undefined) {
+    params.set("role", options.role);
+  }
   if (options.isActive !== undefined) {
     params.set("is_active", String(options.isActive));
   }
@@ -240,6 +248,44 @@ export async function fetchTenantUsers(
   }
   const qs = params.toString();
   return requestBffJson<UserRead[]>(`/api/backend/users${qs ? `?${qs}` : ""}`, { signal });
+}
+
+export async function provisionUser(payload: UserCreateRequest): Promise<UserRead> {
+  return requestBffJson<UserRead>("/api/backend/users", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function fetchAuditLogs(
+  filters: AuditLogFilters = {},
+  signal?: AbortSignal,
+): Promise<AuditLogListResponse> {
+  const params = new URLSearchParams();
+  if (filters.action && filters.action.trim()) {
+    params.set("action", filters.action.trim());
+  }
+  if (filters.case_id && filters.case_id.trim()) {
+    params.set("case_id", filters.case_id.trim());
+  }
+  if (filters.actor_id && filters.actor_id.trim()) {
+    params.set("actor_id", filters.actor_id.trim());
+  }
+  if (filters.limit !== undefined) {
+    params.set("limit", String(filters.limit));
+  }
+  if (filters.offset !== undefined) {
+    params.set("offset", String(filters.offset));
+  }
+  const qs = params.toString();
+  return requestBffJson<AuditLogListResponse>(
+    `/api/backend/audit/logs${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+}
+
+export async function verifyAuditChain(signal?: AbortSignal): Promise<AuditVerificationResponse> {
+  return requestBffJson<AuditVerificationResponse>("/api/backend/audit/verify", { signal });
 }
 
 export async function assessCase(caseRef: string): Promise<AssessCaseResponse> {

@@ -1,25 +1,9 @@
-import { formatTimestamp } from "@/lib/badges";
+import { formatTimestamp, sanitizeAuditDetails } from "@/lib/badges";
 import type { AuditLogDetailRead } from "@/lib/types";
 
 interface CaseAuditTimelineProps {
   events: readonly AuditLogDetailRead[];
   error: string | null;
-}
-
-const SENSITIVE_KEY_PATTERN = /(password|secret|token|authorization|api_key|jwt)/i;
-
-function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> {
-  const sanitized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(details)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
-      sanitized[key] = "[REDACTED]";
-    } else if (value && typeof value === "object" && !Array.isArray(value)) {
-      sanitized[key] = sanitizeDetails(value as Record<string, unknown>);
-    } else {
-      sanitized[key] = value;
-    }
-  }
-  return sanitized;
 }
 
 export function CaseAuditTimeline({ events, error }: CaseAuditTimelineProps) {
@@ -49,7 +33,7 @@ export function CaseAuditTimeline({ events, error }: CaseAuditTimelineProps) {
       ) : (
         <ol className="mt-4 space-y-3" data-testid="case-audit-events">
           {events.map((event) => {
-            const safeDetails = sanitizeDetails(event.details ?? {});
+            const safeDetails = sanitizeAuditDetails(event.details ?? {});
             return (
               <li
                 key={event.id}

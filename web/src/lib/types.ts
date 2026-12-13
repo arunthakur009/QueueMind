@@ -314,3 +314,38 @@ export interface ApprovalDecisionRequest {
   decision: "APPROVED" | "REJECTED";
   reviewer_comment?: string | null;
 }
+
+export interface AuditLogListResponse {
+  items: AuditLogDetailRead[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AuditVerificationResponse {
+  valid: boolean;
+  checked_count: number;
+  errors: string[];
+}
+
+export interface AuditLogFilters {
+  action?: string;
+  case_id?: string;
+  actor_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UserListFilters {
+  role?: UserRole;
+  isActive?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UserCreateRequest {
+  username: string;
+  display_name: string;
+  password: string;
+  role: UserRole;
+}

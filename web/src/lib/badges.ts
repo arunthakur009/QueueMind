@@ -57,8 +57,37 @@ export const APPROVER_ROLES: ReadonlySet<UserRole> = new Set([
   "admin",
 ]);
 
+export const OPS_AUDIT_ROLES: ReadonlySet<UserRole> = new Set(["ops_lead", "admin"]);
+
+export const USER_ROLE_OPTIONS: readonly UserRole[] = [
+  "support_agent",
+  "support_manager",
+  "ops_lead",
+  "admin",
+];
+
+const SENSITIVE_AUDIT_KEY_PATTERN = /(password|secret|token|authorization|api_key|jwt)/i;
+
+export function sanitizeAuditDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(details)) {
+    if (SENSITIVE_AUDIT_KEY_PATTERN.test(key)) {
+      sanitized[key] = "[REDACTED]";
+    } else if (value && typeof value === "object" && !Array.isArray(value)) {
+      sanitized[key] = sanitizeAuditDetails(value as Record<string, unknown>);
+    } else {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
 export function canOperateApprovals(role: UserRole): boolean {
   return APPROVER_ROLES.has(role);
+}
+
+export function canAccessGlobalAudit(role: UserRole): boolean {
+  return OPS_AUDIT_ROLES.has(role);
 }
 
 export function getPriorityMeta(priority: Priority): {

@@ -1,15 +1,7 @@
-import { PlaceholderScreen } from "@/components/PlaceholderScreen";
+import { AdminOperatorManager } from "@/components/admin/AdminOperatorManager";
 
-export default function AdminPlaceholderPage() {
-  return (
-    <PlaceholderScreen
-      title="Tenant Operator Administration"
-      subtitle="Tenant-scoped operator directory and user provisioning."
-      stageNote="Operator provisioning and role assignment are enforced strictly on FastAPI without returning credential hashes."
-      endpointSummary={[
-        "GET /api/backend/users",
-        "POST /api/backend/users",
-      ]}
-    />
-  );
+export const dynamic = "force-dynamic";
+
+export default function AdminPage() {
+  return <AdminOperatorManager />;
 }

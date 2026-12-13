@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, inspect, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
@@ -215,6 +215,29 @@ async def _lifespan(_app: FastAPI):
     finally:
         logger.info("queuemind_api_stopping")
         get_engine().dispose()
+
+
+REQUIRED_SCHEMA_TABLES: frozenset[str] = frozenset(
+    {
+        "tenants",
+        "users",
+        "customers",
+        "customer_identities",
+        "complaint_messages",
+        "cases",
+        "case_messages",
+        "risk_assessments",
+        "approvals",
+        "audit_logs",
+        "external_action_executions",
+    }
+)
+
+
+def _missing_required_tables(session: Session) -> list[str]:
+    conn = session.connection()
+    existing = set(inspect(conn).get_table_names())
+    return sorted(REQUIRED_SCHEMA_TABLES - existing)
 
 
 def _client_key(request: Request) -> str:
@@ -452,6 +475,17 @@ def create_app() -> FastAPI:
 
         session.execute(text("SELECT 1"))
         checks["database"] = "ok"
+        missing_tables = _missing_required_tables(session)
+        if missing_tables:
+            checks["schema"] = f"missing:{','.join(missing_tables)}"
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Database schema is incomplete or pending migrations; "
+                    "run alembic upgrade head."
+                ),
+            )
+        checks["schema"] = "ok"
         return ReadyResponse(
             status="ready",
             service="queuemind-api",
@@ -506,12 +540,19 @@ def create_app() -> FastAPI:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        token = create_access_token(
-            user_id=user.id,
-            tenant_id=user.tenant_id,
-            username=user.username,
-            role=user.role,
-        )
+        try:
+            token = create_access_token(
+                user_id=user.id,
+                tenant_id=user.tenant_id,
+                username=user.username,
+                role=user.role,
+            )
+        except ValueError as exc:
+            logger.error("auth_signing_config_error", extra={"error_type": type(exc).__name__})
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication signing configuration unavailable.",
+            ) from exc
         record_audit_event(
             session,
             tenant_id=user.tenant_id,
