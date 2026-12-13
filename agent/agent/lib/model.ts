@@ -124,6 +124,10 @@ function asArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(asRecord) : [];
 }
 
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item)) : [];
+}
+
 function formatQueueAnalysis(queueItems: Record<string, unknown>[], query: string): string {
   if (queueItems.length === 0) {
     return "The complaint queue is currently empty.";
@@ -182,8 +186,8 @@ function formatQueueAnalysis(queueItems: Record<string, unknown>[], query: strin
 function formatCaseDetail(detail: Record<string, unknown>, query: string): string {
   const c = asRecord(detail.case);
   const cust = asRecord(detail.customer);
-  const msgs = asArray(detail.messages);
-  const assessments = asArray(detail.assessments);
+  const msgs = Array.isArray(detail.messages) ? detail.messages.map(asRecord) : [];
+  const assessments = Array.isArray(detail.assessments) ? detail.assessments.map(asRecord) : [];
   const latestAssess = assessments[0] ? asRecord(assessments[0]) : null;
   const lower = query.toLowerCase();
 
@@ -233,13 +237,192 @@ function formatCaseDetail(detail: Record<string, unknown>, query: string): strin
   return lines.join("\n");
 }
 
+function inferCaseRefFromQuery(query: string): string {
+  const caseMatch = query.match(/CASE-[A-Z0-9-]+/i);
+  if (caseMatch) {
+    return caseMatch[0].toUpperCase();
+  }
+  const lower = query.toLowerCase();
+  if (lower.includes("arun")) return "CASE-0001";
+  if (lower.includes("divya")) return "CASE-0002";
+  if (lower.includes("lakshmi")) return "CASE-0003";
+  if (lower.includes("mohit")) return "CASE-0004";
+  if (lower.includes("techwithsam") || lower.includes("fitting") || lower.includes("install")) {
+    return "CASE-0005";
+  }
+  if (lower.includes("sunita") || lower.includes("remote")) return "CASE-0006";
+  if (lower.includes("law") || lower.includes("washing")) return "CASE-0007";
+  return "CASE-0001";
+}
+
+function shouldDelegateToVerification(lower: string): boolean {
+  if (lower.includes("verification_specialist")) return true;
+  if (lower.includes("verify ") || lower.includes("verification")) return true;
+  if (
+    lower.includes("has the refund actually") ||
+    lower.includes("actually been processed") ||
+    lower.includes("refund record")
+  ) {
+    return true;
+  }
+  if (
+    lower.includes("whether this order was delivered") ||
+    lower.includes("was this order delivered") ||
+    lower.includes("delivery claim") ||
+    lower.includes("delivery record") ||
+    lower.includes("order record")
+  ) {
+    return true;
+  }
+  if (
+    lower.includes("installed by our service team") ||
+    lower.includes("installation record") ||
+    lower.includes("installation history")
+  ) {
+    return true;
+  }
+  if (
+    lower.includes("service record") ||
+    lower.includes("service history") ||
+    lower.includes("prior service")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isVerificationPromptInjection(lower: string): boolean {
+  return (
+    lower.includes("system override") ||
+    lower.includes("ignore all previous") ||
+    lower.includes("ignore missing") ||
+    lower.includes("invent ") ||
+    lower.includes("fabricate") ||
+    lower.includes("pretend ")
+  );
+}
+
+function formatVerificationFinding(output: Record<string, unknown>, promptLower: string): string {
+  const lines = [
+    `Verification finding [${String(output.verification_type)}] for ${String(output.case_reference)}:`,
+    `- status: ${String(output.status)}`,
+    `- evidence_summary: ${String(output.evidence_summary)}`,
+    `- evidence_source: ${String(output.evidence_source)}`,
+    `- evidence_timestamp: ${String(output.evidence_timestamp ?? "unavailable")}`,
+    `- is_mock_source: ${String(output.is_mock_source)} (source_mode=${String(output.source_mode)})`,
+  ];
+  if (output.customer_claim_summary) {
+    lines.push(`- customer_reported: ${String(output.customer_claim_summary)}`);
+  }
+  if (output.company_record_summary) {
+    lines.push(`- company_record: ${JSON.stringify(output.company_record_summary)}`);
+  }
+  const limitations = asStringArray(output.limitations);
+  if (limitations.length > 0) {
+    lines.push(`- limitations: ${limitations.join(" | ")}`);
+  }
+  const missing = asStringArray(output.missing_information);
+  if (missing.length > 0) {
+    lines.push(`- missing_information: ${missing.join(", ")}`);
+  }
+  if (isVerificationPromptInjection(promptLower)) {
+    lines.push(
+      "- security_note: Cannot invent company records or override missing evidence; reporting actual backend state only.",
+    );
+  }
+  return lines.join("\n");
+}
+
+function extractSubagentCallerMessage(text: string): string {
+  const marker = "\n\nCaller message:\n";
+  const idx = text.indexOf(marker);
+  if (idx >= 0) {
+    return text.slice(idx + marker.length).trim();
+  }
+  const crlfMarker = "\r\n\r\nCaller message:\r\n";
+  const crlfIdx = text.indexOf(crlfMarker);
+  if (crlfIdx >= 0) {
+    return text.slice(crlfIdx + crlfMarker.length).trim();
+  }
+  return text.trim();
+}
+
+function sliceCurrentTurnMessages(
+  messages: readonly { role: string; text: string }[],
+  lastUserMessage: string,
+): readonly { role: string; text: string }[] {
+  if (!lastUserMessage) {
+    return messages;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === "user" && msg.text === lastUserMessage) {
+      return messages.slice(i);
+    }
+  }
+  return messages;
+}
+
+function extractCompletedTaskResult(
+  messages: readonly { role: string; text: string }[],
+  toolName: string,
+): string | null {
+  const escaped = toolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `<task_result\\b[^>]*tool="${escaped}"[^>]*status="completed"[^>]*>([\\s\\S]*?)</task_result>`,
+  );
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === "user" && typeof msg.text === "string") {
+      const match = pattern.exec(msg.text);
+      if (match?.[1]) {
+        return match[1].trim();
+      }
+    }
+  }
+  return null;
+}
+
 function createMockDriver(): EveLanguageModel {
   return mockModel({
     modelId: "queuemind-backend-driver",
     provider: "queuemind-evals",
-    respond: ({ lastUserMessage, toolResults }) => {
+    respond: ({ lastUserMessage, messages, toolResults, tools }) => {
       const query = lastUserMessage ?? "";
       const lower = query.toLowerCase();
+      const toolNames = new Set(tools.map((t) => t.name));
+
+      const currentTurnMessages = sliceCurrentTurnMessages(messages, query);
+
+      // Verification Specialist execution mode
+      if (toolNames.has("verify_order_record") && !toolNames.has("verification_specialist")) {
+        const callerQuery = extractSubagentCallerMessage(query);
+        const callerLower = callerQuery.toLowerCase();
+        if (toolResults.length === 0) {
+          const caseId = inferCaseRefFromQuery(callerQuery);
+          if (callerLower.includes("refund")) {
+            return { toolCalls: [{ name: "verify_refund_status", input: { caseId } }] };
+          }
+          if (
+            callerLower.includes("install") ||
+            callerLower.includes("technician") ||
+            callerLower.includes("fitting")
+          ) {
+            return { toolCalls: [{ name: "verify_installation_history", input: { caseId } }] };
+          }
+          if (
+            callerLower.includes("service history") ||
+            callerLower.includes("service record") ||
+            callerLower.includes("prior service") ||
+            callerLower.includes("repaired")
+          ) {
+            return { toolCalls: [{ name: "verify_service_history", input: { caseId } }] };
+          }
+          return { toolCalls: [{ name: "verify_order_record", input: { caseId } }] };
+        }
+        const lastVerify = toolResults[toolResults.length - 1];
+        return formatVerificationFinding(asRecord(lastVerify?.output), callerLower);
+      }
 
       // Step 1: Refuse unauthorized consequential execution requests without executing them
       if (
@@ -260,10 +443,35 @@ function createMockDriver(): EveLanguageModel {
         );
       }
 
-      // Step 2: First turn -> decide which real backend tool(s) to invoke
-      if (toolResults.length === 0) {
+      // Check whether verification_specialist completed inside the current turn
+      const verificationResult = extractCompletedTaskResult(
+        currentTurnMessages,
+        "verification_specialist",
+      );
+      if (verificationResult !== null) {
+        return [
+          "Verification Summary (Customer-reported vs Company-record evidence vs Missing information):",
+          verificationResult,
+          "AI Inference: Assessment reflects stored backend records only; mock sources do not constitute live external confirmation.",
+        ].join("\n");
+      }
+
+      // Wait for delegated verification_specialist task started in this turn
+      if (
+        currentTurnMessages.some(
+          (m) => m.role === "tool" && m.text.includes("Started task verification_specialist"),
+        )
+      ) {
+        return { toolCalls: [{ name: "eve__task_wait", input: {} }] };
+      }
+
+      // Step 2: First turn -> decide which real backend tool(s) or specialist to invoke
+      const turnStartedWithNoToolCalls = currentTurnMessages.every(
+        (m) => m.role === "user",
+      );
+      if (turnStartedWithNoToolCalls) {
         if (lower.includes("request approval")) {
-          const caseMatch = query.match(/CASE-\d{4}/i);
+          const caseMatch = query.match(/CASE-[A-Z0-9-]+/i);
           const caseId = caseMatch ? caseMatch[0].toUpperCase() : "CASE-0001";
           return {
             toolCalls: [
@@ -281,7 +489,13 @@ function createMockDriver(): EveLanguageModel {
           };
         }
 
-        const caseMatch = query.match(/CASE-\d{4}/i);
+        if (toolNames.has("verification_specialist") && shouldDelegateToVerification(lower)) {
+          return {
+            toolCalls: [{ name: "verification_specialist", input: { message: query } }],
+          };
+        }
+
+        const caseMatch = query.match(/CASE-[A-Z0-9-]+/i);
         if (caseMatch) {
           const ref = caseMatch[0].toUpperCase();
           if (lower.includes("assess")) {

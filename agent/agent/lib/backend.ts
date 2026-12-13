@@ -190,6 +190,23 @@ export const QueueSummaryResponseSchema = z.object({
   pending_approvals_count: z.number(),
 });
 
+export const VerificationFindingSchema = z.object({
+  status: z.enum(["verified", "contradicted", "unverified", "unavailable"]),
+  verification_type: z.enum(["order", "refund", "installation", "service_history"]),
+  case_reference: z.string(),
+  evidence_summary: z.string(),
+  evidence_source: z.string(),
+  evidence_timestamp: z.string().nullable(),
+  is_mock_source: z.boolean(),
+  source_mode: z.enum(["mock_adapter", "internal_case_database", "unavailable"]),
+  customer_claim_summary: z.string().nullable(),
+  company_record_summary: z.record(z.string(), z.unknown()).nullable(),
+  limitations: z.array(z.string()),
+  missing_information: z.array(z.string()),
+});
+
+export type VerificationFinding = z.infer<typeof VerificationFindingSchema>;
+
 const AuthTokenResponseSchema = z.object({
   access_token: z.string(),
   expires_in: z.number(),

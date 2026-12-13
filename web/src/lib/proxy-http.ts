@@ -13,6 +13,10 @@ const FORWARDED_RESPONSE_HEADERS = [
   "x-ratelimit-limit",
   "x-ratelimit-remaining",
   "x-ratelimit-reset",
+  "x-eve-session-id",
+  "x-eve-stream-format",
+  "x-eve-stream-tail-index",
+  "x-eve-stream-version",
 ] as const;
 
 function jsonError(status: number, detail: string, correlationId?: string): NextResponse {

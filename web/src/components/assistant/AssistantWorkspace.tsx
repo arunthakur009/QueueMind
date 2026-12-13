@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import type { ClientSessionState } from "eve/client";
 import { useOperatorPrincipal } from "@/components/OperatorContext";
 import type { OperatorPrincipal } from "@/lib/types";
+import { useHydrated } from "@/lib/use-hydrated";
 import { AssistantSessionPane } from "./AssistantSessionPane";
 
 interface AssistantWorkspaceProps {
@@ -33,13 +34,36 @@ function loadSavedSession(principal: OperatorPrincipal): ClientSessionState | nu
   }
 }
 
+interface HydratedAssistantWorkspaceProps {
+  principal: OperatorPrincipal;
+  onPersistSession: (next: ClientSessionState | null) => void;
+  onResetSessionPane: () => void;
+}
+
+function HydratedAssistantWorkspace({
+  principal,
+  onPersistSession,
+  onResetSessionPane,
+}: HydratedAssistantWorkspaceProps) {
+  // Read sessionStorage strictly after client hydration completes so SSR and
+  // the browser's first hydration render start identically with null.
+  const [initialSession] = useState<ClientSessionState | null>(() => loadSavedSession(principal));
+
+  return (
+    <AssistantSessionPane
+      principal={principal}
+      initialSession={initialSession}
+      onPersistSession={onPersistSession}
+      onResetSessionPane={onResetSessionPane}
+    />
+  );
+}
+
 export function AssistantWorkspace({ principalOverride }: AssistantWorkspaceProps) {
   const contextPrincipal = useOperatorPrincipal();
   const principal = principalOverride ?? contextPrincipal;
+  const hydrated = useHydrated();
   const [mountNonce, setMountNonce] = useState(0);
-  const [initialSession, setInitialSession] = useState<ClientSessionState | null>(() =>
-    principal ? loadSavedSession(principal) : null,
-  );
 
   const handlePersistSession = useCallback(
     (next: ClientSessionState | null) => {
@@ -61,7 +85,6 @@ export function AssistantWorkspace({ principalOverride }: AssistantWorkspaceProp
   );
 
   const handleResetSessionPane = useCallback(() => {
-    setInitialSession(null);
     setMountNonce((n) => n + 1);
   }, []);
 
@@ -69,11 +92,22 @@ export function AssistantWorkspace({ principalOverride }: AssistantWorkspaceProp
     return null;
   }
 
+  if (!hydrated) {
+    return (
+      <AssistantSessionPane
+        key={`${principal.tenant_id}:${principal.user_id}:ssr`}
+        principal={principal}
+        initialSession={null}
+        onPersistSession={handlePersistSession}
+        onResetSessionPane={handleResetSessionPane}
+      />
+    );
+  }
+
   return (
-    <AssistantSessionPane
+    <HydratedAssistantWorkspace
       key={`${principal.tenant_id}:${principal.user_id}:${mountNonce}`}
       principal={principal}
-      initialSession={initialSession}
       onPersistSession={handlePersistSession}
       onResetSessionPane={handleResetSessionPane}
     />

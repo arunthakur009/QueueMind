@@ -6,7 +6,7 @@ Every environment variable below was verified against `queuemind/config.py`, `ag
 
 | Variable | Purpose | Required | Default | Example / Notes | Sensitive |
 | --- | --- | --- | --- | --- | --- |
-| `QUEUEMIND_ENV` | Runtime mode (`development`, `test`, `production`) | Optional | `development` | `production` | No |
+| `QUEUEMIND_ENV` | Runtime mode (`development`, `test`, `demo`, `production`) | Optional | `development` | `production` or `demo` | No |
 | `QUEUEMIND_DATABASE_URL` / `DATABASE_URL` | SQLAlchemy database DSN (`postgresql+psycopg://` or `sqlite:///`) | Required in production | `sqlite:///./queuemind.db` | `postgresql+psycopg://queuemind:<pw>@postgres:5432/queuemind` | Yes (DSN password) |
 | `QUEUEMIND_SQL_ECHO` | Log SQLAlchemy SQL statements | Optional | `false` | `false` | No |
 | `QUEUEMIND_DB_POOL_SIZE` | PostgreSQL pool size | Optional | `10` | `10` (`1`–`200`) | No |
@@ -23,6 +23,7 @@ Every environment variable below was verified against `queuemind/config.py`, `ag
 | `QUEUEMIND_AUTH_RATE_LIMIT_REQUESTS` | Max `/auth/token` requests per IP per window | Optional | `20` | `20` | No |
 | `QUEUEMIND_RATE_LIMIT_WINDOW_SECONDS` | Rate-limit sliding window duration (seconds) | Optional | `60` | `60` | No |
 | `QUEUEMIND_ALLOW_SQLITE_IN_PRODUCTION` | Escape hatch allowing SQLite in production (tests/local only) | Optional | `false` | `false` | No |
+| `QUEUEMIND_ENABLE_DEMO_USERS` | Explicit opt-in gate for `scripts.seed_demo_users` in non-production/demo deployments | Optional | `false` | `true` (blocked in `production`) | No |
 
 ## 2. Eve Agent Runtime (`agent/`)
 

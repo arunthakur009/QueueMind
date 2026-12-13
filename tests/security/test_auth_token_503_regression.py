@@ -218,6 +218,67 @@ def test_cross_tenant_login_scope_enforced(tmp_path: Path, monkeypatch: pytest.M
             )
             assert me_resp.status_code == 200
             assert me_resp.json()["tenant_slug"] == "tenant-b"
+
+            # Blank or whitespace optional tenant_slug falls back cleanly to default
+            blank_tenant = client.post(
+                "/auth/token",
+                json={
+                    "username": "alice_default",
+                    "password": "StrongPassword123!",
+                    "tenant_slug": "   ",
+                },
+            )
+            assert blank_tenant.status_code == 200
+    finally:
+        reset_engine_cache()
+        get_settings.cache_clear()
+
+
+def test_auth_token_never_logs_plaintext_passwords(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Neither successful nor failed /auth/token attempts log plaintext passwords."""
+    db_file = tmp_path / "no_pw_log.db"
+    db_url = f"sqlite:///{db_file}"
+    _alembic_upgrade(db_url, "head")
+
+    monkeypatch.setenv("QUEUEMIND_ENV", "test")
+    monkeypatch.setenv("QUEUEMIND_DATABASE_URL", db_url)
+    monkeypatch.setenv("QUEUEMIND_AUTH_SECRET", "stage6-test-secret-minimum-32-chars-ok!!")
+    get_settings.cache_clear()
+    reset_engine_cache()
+
+    sentinel_password = "SuperSecretLoginPass!98765"
+    try:
+        factory = get_session_factory()
+        with factory() as session:
+            create_user(
+                session,
+                username="logcheck_user",
+                display_name="Log Check",
+                password=sentinel_password,
+                role=UserRole.SUPPORT_AGENT,
+            )
+
+        with caplog.at_level("DEBUG"):
+            with TestClient(create_app()) as client:
+                ok_resp = client.post(
+                    "/auth/token",
+                    json={"username": "logcheck_user", "password": sentinel_password},
+                )
+                assert ok_resp.status_code == 200
+
+                bad_resp = client.post(
+                    "/auth/token",
+                    json={"username": "logcheck_user", "password": "WrongSecretPass!98765"},
+                )
+                assert bad_resp.status_code == 401
+
+        combined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert sentinel_password not in combined_logs
+        assert "WrongSecretPass!98765" not in combined_logs
     finally:
         reset_engine_cache()
         get_settings.cache_clear()

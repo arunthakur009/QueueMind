@@ -161,3 +161,40 @@ def test_postgres_migrations_seed_concurrency_and_rollback(pg_dsn: str) -> None:
         assert len(refs) == 12
     finally:
         engine.dispose()
+
+
+def test_postgres_seed_demo_users_idempotent_and_prod_blocked(pg_dsn: str) -> None:
+    """Verify scripts.seed_demo_users executes cleanly against PostgreSQL and blocks production."""
+    base_env = {**os.environ, "DATABASE_URL": pg_dsn}
+    base_env.pop("QUEUEMIND_DATABASE_URL", None)
+
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], check=True, env=base_env)
+    subprocess.run([sys.executable, "-m", "scripts.seed"], check=True, env=base_env)
+
+    prod_res = subprocess.run(
+        [sys.executable, "-m", "scripts.seed_demo_users"],
+        capture_output=True,
+        text=True,
+        env={**base_env, "QUEUEMIND_ENV": "production", "QUEUEMIND_ENABLE_DEMO_USERS": "true"},
+    )
+    assert prod_res.returncode == 1
+    assert "QUEUEMIND_ENV=production" in prod_res.stderr
+
+    demo_env = {**base_env, "QUEUEMIND_ENV": "demo", "QUEUEMIND_ENABLE_DEMO_USERS": "true"}
+    first = subprocess.run(
+        [sys.executable, "-m", "scripts.seed_demo_users"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=demo_env,
+    )
+    assert "created=5, existing=0" in first.stdout
+
+    second = subprocess.run(
+        [sys.executable, "-m", "scripts.seed_demo_users"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=demo_env,
+    )
+    assert "created=0, existing=5" in second.stdout

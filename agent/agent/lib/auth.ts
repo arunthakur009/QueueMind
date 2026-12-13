@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   extractBearerToken,
   HttpError,
@@ -90,11 +92,86 @@ export function isExplicitLocalDevMode(env: NodeJS.ProcessEnv = process.env): bo
   return env.EVE_DEV === "1" || env.QUEUEMIND_ALLOW_LOCAL_DEV_AUTH === "1";
 }
 
+export function resolveMonorepoEnvPath(cwd: string = process.cwd()): string | null {
+  const rootCandidate = path.resolve(cwd);
+  if (fs.existsSync(path.join(rootCandidate, "queuemind")) && fs.existsSync(path.join(rootCandidate, ".env"))) {
+    return path.join(rootCandidate, ".env");
+  }
+  if (path.basename(rootCandidate) === "agent") {
+    const parentRoot = path.dirname(rootCandidate);
+    if (
+      fs.existsSync(path.join(parentRoot, "queuemind")) &&
+      fs.existsSync(path.join(parentRoot, ".env"))
+    ) {
+      return path.join(parentRoot, ".env");
+    }
+  }
+  return null;
+}
+
+export function readMonorepoDevAuthSecret(
+  env: NodeJS.ProcessEnv = process.env,
+  monorepoEnvPath?: string,
+): string | undefined {
+  const nodeEnv = env.NODE_ENV?.trim().toLowerCase();
+  const qmEnv = env.QUEUEMIND_ENV?.trim().toLowerCase();
+  if (
+    isProductionRuntime(env) ||
+    nodeEnv === "test" ||
+    qmEnv === "test" ||
+    Boolean(env.NODE_TEST_CONTEXT)
+  ) {
+    return undefined;
+  }
+
+  const targetPath = monorepoEnvPath ?? resolveMonorepoEnvPath();
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    return undefined;
+  }
+
+  let rawContent: string;
+  try {
+    rawContent = fs.readFileSync(targetPath, "utf8");
+  } catch {
+    return undefined;
+  }
+
+  for (const line of rawContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const match = /^(?:export\s+)?QUEUEMIND_AUTH_SECRET\s*=\s*(.+)$/.exec(trimmed);
+    if (!match) {
+      continue;
+    }
+    let value = match[1].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1).trim();
+    }
+    if (value.length > 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export function resolveConfiguredAuthSecret(
   overrideSecret?: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: {
+    allowMonorepoEnvFallback?: boolean;
+    monorepoEnvPath?: string;
+  } = {},
 ): string {
-  const secret = (overrideSecret ?? env.QUEUEMIND_AUTH_SECRET ?? "").trim();
+  let secret = (overrideSecret ?? env.QUEUEMIND_AUTH_SECRET ?? "").trim();
+  const allowFallback = options.allowMonorepoEnvFallback ?? env === process.env;
+  if (!secret && overrideSecret === undefined && allowFallback) {
+    secret = (readMonorepoDevAuthSecret(env, options.monorepoEnvPath) ?? "").trim();
+  }
   if (!secret) {
     throw new OperatorAuthError(
       "QUEUEMIND_AUTH_SECRET is not configured for Eve authentication.",
@@ -114,6 +191,8 @@ export function verifyQueueMindJwt(
     secret?: string;
     nowSeconds?: number;
     env?: NodeJS.ProcessEnv;
+    allowMonorepoEnvFallback?: boolean;
+    monorepoEnvPath?: string;
   } = {},
 ): VerifiedJwtClaims {
   const trimmed = rawToken.trim();
@@ -142,7 +221,10 @@ export function verifyQueueMindJwt(
     throw new OperatorAuthError("Unsupported JWT algorithm or type.");
   }
 
-  const secret = resolveConfiguredAuthSecret(options.secret, options.env);
+  const secret = resolveConfiguredAuthSecret(options.secret, options.env, {
+    allowMonorepoEnvFallback: options.allowMonorepoEnvFallback,
+    monorepoEnvPath: options.monorepoEnvPath,
+  });
   const expectedSig = crypto
     .createHmac("sha256", Buffer.from(secret, "utf8"))
     .update(`${headerB64}.${payloadB64}`, "ascii")
@@ -223,26 +305,42 @@ export function createQueueMindJwtAuth(
     secret?: string;
     env?: NodeJS.ProcessEnv;
     nowMs?: () => number;
+    allowMonorepoEnvFallback?: boolean;
+    monorepoEnvPath?: string;
   } = {},
 ): AuthFn<Request> {
   return withAuthChallenges(
     async (request: Request): Promise<SessionAuthContext | null> => {
       const env = options.env ?? process.env;
-      if (isProductionRuntime(env)) {
-        try {
-          resolveConfiguredAuthSecret(options.secret, env);
-        } catch {
-          throw new HttpError(503, {
-            code: "auth_not_configured",
-            message: "Authentication secret is not configured.",
-          });
-        }
+      const allowMonorepoEnvFallback =
+        options.allowMonorepoEnvFallback ?? (options.env === undefined && env === process.env);
+      const authHeader = request.headers.get("authorization");
+      const hasAuthHeader = Boolean(authHeader && authHeader.trim().length > 0);
+
+      // In explicit local-dev mode without an Authorization header, delegate to localDev().
+      if (!hasAuthHeader && isExplicitLocalDevMode(env)) {
+        return null;
       }
 
-      const authHeader = request.headers.get("authorization");
+      let resolvedSecret: string;
+      try {
+        resolvedSecret = resolveConfiguredAuthSecret(options.secret, env, {
+          allowMonorepoEnvFallback,
+          monorepoEnvPath: options.monorepoEnvPath,
+        });
+      } catch (err) {
+        const message =
+          err instanceof OperatorAuthError
+            ? err.message
+            : "QUEUEMIND_AUTH_SECRET is not configured for Eve authentication.";
+        throw new HttpError(503, {
+          code: "auth_not_configured",
+          message,
+        });
+      }
 
-      // Missing Authorization header skips to next policy in dev or yields 401 in production.
-      if (!authHeader || authHeader.trim().length === 0) {
+      // Missing Authorization header yields 401 via withAuthChallenges when JWT auth is required.
+      if (!authHeader || !hasAuthHeader) {
         return null;
       }
 
@@ -260,9 +358,11 @@ export function createQueueMindJwtAuth(
       let claims: VerifiedJwtClaims;
       try {
         claims = verifyQueueMindJwt(rawToken, {
-          secret: options.secret,
+          secret: resolvedSecret,
           nowSeconds: Math.floor(nowMs / 1000),
           env,
+          allowMonorepoEnvFallback,
+          monorepoEnvPath: options.monorepoEnvPath,
         });
       } catch (err) {
         const message =
@@ -311,11 +411,20 @@ export function buildEveChannelAuth(
   options: {
     secret?: string;
     env?: NodeJS.ProcessEnv;
+    allowMonorepoEnvFallback?: boolean;
+    monorepoEnvPath?: string;
   } = {},
 ): AuthFn<Request>[] {
   const env = options.env ?? process.env;
+  const allowMonorepoEnvFallback =
+    options.allowMonorepoEnvFallback ?? (options.env === undefined && env === process.env);
   const policies: AuthFn<Request>[] = [
-    createQueueMindJwtAuth({ secret: options.secret, env }),
+    createQueueMindJwtAuth({
+      secret: options.secret,
+      env,
+      allowMonorepoEnvFallback,
+      monorepoEnvPath: options.monorepoEnvPath,
+    }),
   ];
   if (isExplicitLocalDevMode(env)) {
     policies.push(localDev());
@@ -344,11 +453,14 @@ export function resolveOperatorTokenFromSession(
   if (current.authenticator === "queuemind-jwt") {
     const tokenRef = current.attributes.tokenRef;
     const expectedTenantId = current.attributes.tenantId;
+    const expectedUsername = current.attributes.username;
     const expectedRole = current.attributes.role;
     if (
       typeof tokenRef !== "string" ||
       typeof expectedTenantId !== "string" ||
-      typeof expectedRole !== "string"
+      typeof expectedUsername !== "string" ||
+      typeof expectedRole !== "string" ||
+      current.issuer !== QUEUEMIND_JWT_ISSUER
     ) {
       throw new OperatorAuthError(
         "Operator session context is missing verified identity attributes.",
@@ -366,6 +478,7 @@ export function resolveOperatorTokenFromSession(
     if (
       stored.userId !== current.principalId ||
       stored.tenantId !== expectedTenantId ||
+      stored.username !== expectedUsername ||
       stored.role !== expectedRole
     ) {
       throw new OperatorAuthError(

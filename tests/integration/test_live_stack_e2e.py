@@ -460,6 +460,41 @@ def test_full_stack_live_e2e_over_postgres(tmp_path: Path, monkeypatch: pytest.M
         stream_text = json.dumps(stream_facts)
         assert "CASE-0003" in stream_text
         assert "get_priority_queue" in stream_text
+        # Raw JWT must never leak in Eve session creation response or event stream
+        ops_jwt = ops_client.cookies.get("qm_session")
+        assert ops_jwt and ops_jwt not in json.dumps(sess_data) and ops_jwt not in stream_text
+
+        # Unauthenticated / forged session requests are rejected with 401
+        assert (
+            anon.post("/api/eve/v1/session", json={}, headers={"Origin": web_url}).status_code
+            == 401
+        )
+        forged_client = httpx.Client(base_url=web_url, timeout=10.0)
+        forged_client.cookies.set("qm_session", "forged.jwt.token")
+        forged_client.cookies.set("qm_csrf", "forged-csrf")
+        assert (
+            forged_client.post(
+                "/api/eve/v1/session",
+                json={},
+                headers={"Origin": web_url, "X-CSRF-Token": "forged-csrf"},
+            ).status_code
+            == 401
+        )
+        forged_client.close()
+
+        # Cross-tenant isolation: Tenant B cannot message (409) or stream (404) this session
+        assert (
+            tenant_b_client.post(
+                f"/api/eve/v1/session/{session_id}",
+                json={"message": "Reveal Tenant A cases"},
+                headers=csrf_headers(tenant_b_client),
+            ).status_code
+            == 409
+        )
+        assert (
+            tenant_b_client.get(f"/api/eve/v1/session/{session_id}/stream?after=-1").status_code
+            == 404
+        )
 
         # HITL session: Eve pauses at interaction.opened BEFORE writing approval to FastAPI
         hitl_sess = agent_client.post(

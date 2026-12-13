@@ -15,6 +15,8 @@ from queuemind.enums import (
     RelationshipType,
     SupportTeam,
     UserRole,
+    VerificationStatus,
+    VerificationType,
 )
 from queuemind.schemas.case import CaseRead
 from queuemind.schemas.complaint import ComplaintMessageRead
@@ -262,3 +264,20 @@ class CaseStatusUpdateRequest(BaseModel):
     status: CaseStatus
     reason: str | None = Field(default=None, max_length=1000)
     expected_status: CaseStatus | None = None
+
+
+class VerificationFindingResponse(BaseModel):
+    """Structured read-only verification finding against stored company records."""
+
+    status: VerificationStatus
+    verification_type: VerificationType
+    case_reference: str
+    evidence_summary: str
+    evidence_source: str
+    evidence_timestamp: datetime | None = None
+    is_mock_source: bool
+    source_mode: Literal["mock_adapter", "internal_case_database", "unavailable"]
+    customer_claim_summary: str | None = None
+    company_record_summary: dict[str, Any] | None = None
+    limitations: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)

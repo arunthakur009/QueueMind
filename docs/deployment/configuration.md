@@ -16,11 +16,16 @@ Precedence rules:
 
 Templates are provided at [.env.example](../../.env.example), [agent/.env.example](../../agent/.env.example), and [web/.env.example](../../web/.env.example). Never commit `.env`, `.env.local`, or real secrets.
 
-## Fail-Closed Production Guards
+## Fail-Closed Production & Public Demo Guards
 
 When `QUEUEMIND_ENV=production`:
-- FastAPI `validate_production_settings()` (`queuemind/config.py`) rejects missing or `< 32`-character `QUEUEMIND_AUTH_SECRET`, rejects SQLite URLs unless `QUEUEMIND_ALLOW_SQLITE_IN_PRODUCTION=true`, and rejects wildcard `"*"` CORS origins.
+- FastAPI `validate_production_settings()` (`queuemind/config.py`) rejects missing or `< 32`-character `QUEUEMIND_AUTH_SECRET`, rejects `QUEUEMIND_ENABLE_DEMO_USERS=true`, rejects SQLite URLs unless `QUEUEMIND_ALLOW_SQLITE_IN_PRODUCTION=true`, and rejects wildcard `"*"` CORS origins.
+- `python -m scripts.seed_demo_users` explicitly refuses to run even if `QUEUEMIND_ENABLE_DEMO_USERS=true`.
 - Eve [auth.ts](../../agent/agent/lib/auth.ts) disables `localDev()` completely and throws `OperatorAuthError` (`503`) if `QUEUEMIND_AUTH_SECRET` is missing or shorter than `32` characters.
 - Next.js [session.ts](../../web/src/lib/session.ts) sets the `Secure` attribute on `qm_session` and `qm_csrf` automatically when `NODE_ENV=production` unless overridden via `QUEUEMIND_COOKIE_SECURE=false` for local HTTP-only container testing.
+
+When `QUEUEMIND_ENV=demo` (dedicated isolated hackathon/demo deployment):
+- FastAPI still requires an explicit `>= 32`-character `QUEUEMIND_AUTH_SECRET` and non-wildcard CORS origins.
+- Public demo accounts remain disabled unless an operator explicitly executes `python -m scripts.seed_demo_users` with `QUEUEMIND_ENABLE_DEMO_USERS=true` against the demo database (never implicitly at FastAPI startup).
 
 See [Environment Variables Reference](../reference/environment-variables.md) for the complete parameter catalog.

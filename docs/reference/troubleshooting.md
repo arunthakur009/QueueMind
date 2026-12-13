@@ -20,9 +20,9 @@
 - **Cause:** `.venv` is absent or `npm test` ran outside a Python environment.
 - **Fix:** Create `.venv` and install backend dependencies (`python -m venv .venv && .venv/bin/pip install -e .`), or set `QUEUEMIND_PYTHON=/path/to/python`.
 
-### 6. Eve agent not starting or failing healthcheck
-- **Cause:** Missing `agent/.output` build, wrong `PORT`, or missing `QUEUEMIND_AUTH_SECRET` in production.
-- **Fix:** Run `cd agent && npx eve build --skip-sandbox-prewarm`; start with `PORT=4274 npm run start`; verify `QUEUEMIND_AUTH_SECRET` (>= 32 chars) matches FastAPI when `QUEUEMIND_ENV=production`.
+### 6. Eve agent not starting, healthcheck failing, or `/api/eve/v1/session` returning `401`/`503`
+- **Cause:** Missing `agent/.output` build, wrong `PORT`, stale `eve start` process, or `QUEUEMIND_AUTH_SECRET` missing/mismatched between FastAPI and Eve. In production (`NODE_ENV=production` or `QUEUEMIND_ENV=production`), Eve requires explicit `QUEUEMIND_AUTH_SECRET`; in non-production monorepo dev, Eve falls back to reading `QUEUEMIND_AUTH_SECRET` from root `.env` only when running locally in `agent/`. When Eve returns `503 auth_not_configured`, `QUEUEMIND_AUTH_SECRET` is missing in the Eve runtime.
+- **Fix:** Ensure `QUEUEMIND_AUTH_SECRET` (>= 32 chars in production) matches FastAPI (`agent/.env.local` or root `.env` in local dev, or root `.env` / Compose `environment:` in containers), run `cd agent && npx eve build --skip-sandbox-prewarm`, and restart `PORT=4274 npm run start`.
 
 ### 7. OpenRouter configuration failures
 - **Cause:** `QUEUEMIND_LLM_PROVIDER=openrouter` requires explicit `OPENROUTER_API_KEY`, `QUEUEMIND_AGENT_MODEL`, and `QUEUEMIND_MODEL_CONTEXT_WINDOW` (non-placeholder, positive integer).

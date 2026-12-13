@@ -251,7 +251,13 @@ describe("Stage 3 Backend & Eve BFF Proxy Security", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(stream, {
         status: 200,
-        headers: { "Content-Type": "application/x-ndjson" },
+        headers: {
+          "Content-Type": "application/x-ndjson",
+          "x-eve-stream-version": "27",
+          "x-eve-stream-tail-index": "1",
+          "x-eve-stream-format": "ndjson",
+          "x-eve-session-id": "sess_1",
+        },
       }),
     );
 
@@ -267,6 +273,10 @@ describe("Stage 3 Backend & Eve BFF Proxy Security", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("application/x-ndjson");
     expect(res.headers.get("Cache-Control")).toBe("no-cache, no-transform");
+    expect(res.headers.get("x-eve-stream-version")).toBe("27");
+    expect(res.headers.get("x-eve-stream-tail-index")).toBe("1");
+    expect(res.headers.get("x-eve-stream-format")).toBe("ndjson");
+    expect(res.headers.get("x-eve-session-id")).toBe("sess_1");
     const forwardedHeaders = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
     expect(forwardedHeaders.get("Authorization")).toBe(`Bearer ${jwt}`);
 
@@ -355,5 +365,82 @@ describe("Stage 3 Backend & Eve BFF Proxy Security", () => {
     );
     expect(res.status).toBe(200);
     expect(fetchSpy.mock.calls[0]?.[0]).toBe("http://backend.internal:8000/cases/CASE-0003");
+  });
+
+  it("handles POST /api/eve/v1/session: 202 valid auth, 401 expired/missing, and 503 preserves qm_session cookie", async () => {
+    const expiredJwt = createFakeJwt({ sub: "op-exp", exp: Math.floor(Date.now() / 1000) - 60 });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const expiredRes = await evePost(
+      new Request("http://localhost:3000/api/eve/v1/session", {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost:3000",
+          Cookie: `qm_session=${expiredJwt}; qm_csrf=csrf-tok`,
+          "X-CSRF-Token": "csrf-tok",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ path: ["v1", "session"] }) },
+    );
+    expect(expiredRes.status).toBe(401);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const validJwt = createFakeJwt({ sub: "op-live", exp: Math.floor(Date.now() / 1000) + 600 });
+
+    // Upstream Eve 503 auth_not_configured must NOT wipe valid operator login cookies
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: "auth_not_configured",
+          error: "QUEUEMIND_AUTH_SECRET is not configured for Eve authentication.",
+          ok: false,
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const misconfigRes = await evePost(
+      new Request("http://localhost:3000/api/eve/v1/session", {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost:3000",
+          Cookie: `qm_session=${validJwt}; qm_csrf=csrf-tok`,
+          "X-CSRF-Token": "csrf-tok",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ path: ["v1", "session"] }) },
+    );
+    expect(misconfigRes.status).toBe(503);
+    expect(extractSetCookieHeaders(misconfigRes.headers)).toHaveLength(0);
+
+    // Valid authenticated Eve session creation forwards Bearer JWT and hides raw JWT from response
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ ok: true, sessionId: "wrun_test_123", deliveryId: "del_123" }),
+        { status: 202, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const okRes = await evePost(
+      new Request("http://localhost:3000/api/eve/v1/session", {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost:3000",
+          Cookie: `qm_session=${validJwt}; qm_csrf=csrf-tok`,
+          "X-CSRF-Token": "csrf-tok",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ path: ["v1", "session"] }) },
+    );
+    expect(okRes.status).toBe(202);
+    const okText = await okRes.text();
+    expect(JSON.parse(okText)).toEqual({ ok: true, sessionId: "wrun_test_123", deliveryId: "del_123" });
+    expect(okText).not.toContain(validJwt);
+    const calledHeaders = new Headers(fetchSpy.mock.calls[1]?.[1]?.headers);
+    expect(calledHeaders.get("Authorization")).toBe(`Bearer ${validJwt}`);
   });
 });
