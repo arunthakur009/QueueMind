@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, test } from "node:test";
 import { routeAuth } from "eve/channels/auth";
 import type { SessionAuthContext, SessionContext } from "eve/context";
@@ -13,6 +16,8 @@ import {
   OperatorAuthError,
   QUEUEMIND_JWT_AUDIENCE,
   QUEUEMIND_JWT_ISSUER,
+  readMonorepoDevAuthSecret,
+  resolveConfiguredAuthSecret,
   resolveOperatorTokenFromSession,
   verifyQueueMindJwt,
 } from "../agent/lib/auth.ts";
@@ -416,4 +421,126 @@ test("root tool execute passes ctx.session and blocks unauthenticated/tampered s
     () => resolveOperatorTokenFromSession(makeSessionFromAuth(tamperedAuth)),
     /mismatch/i,
   );
+
+  // Tampering attributes.username or issuer also fails closed
+  const tamperedUsername: SessionAuthContext = {
+    ...auth,
+    attributes: { ...auth.attributes, username: "other-user" },
+  };
+  assert.throws(
+    () => resolveOperatorTokenFromSession(makeSessionFromAuth(tamperedUsername)),
+    /mismatch/i,
+  );
+
+  const tamperedIssuer: SessionAuthContext = {
+    ...auth,
+    issuer: "forged-issuer",
+  };
+  assert.throws(
+    () => resolveOperatorTokenFromSession(makeSessionFromAuth(tamperedIssuer)),
+    /missing verified identity/i,
+  );
+
+  // Reusing another operator's tokenRef with mismatched principalId fails closed
+  const jwtOther = signTestJwt({
+    sub: "55555555-5555-4555-8555-555555555555",
+    tenant_id: "00000000-0000-4000-8000-000000000001",
+    username: "ops-operator",
+    role: "support_agent",
+  });
+  await expectAuthSuccess(
+    new Request("http://127.0.0.1:3000/eve/v1/session", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwtOther}` },
+    }),
+    buildEveChannelAuth({ env }),
+  );
+  const stolenTokenRefAuth: SessionAuthContext = {
+    ...auth,
+    principalId: "66666666-6666-4666-8666-666666666666",
+  };
+  assert.throws(
+    () => resolveOperatorTokenFromSession(makeSessionFromAuth(stolenTokenRefAuth)),
+    /mismatch/i,
+  );
+});
+
+test("missing QUEUEMIND_AUTH_SECRET in non-prod dev returns 503 (never 401) while preserving explicit localDev", async () => {
+  const jwt = signTestJwt();
+  const missingDevEnv: NodeJS.ProcessEnv = { NODE_ENV: "development" };
+  await expectAuthRejected(
+    new Request("http://127.0.0.1:3000/eve/v1/session", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}` },
+    }),
+    buildEveChannelAuth({ env: missingDevEnv }),
+    503,
+    "non-prod missing secret with bearer header returns 503 auth_not_configured",
+  );
+
+  // Explicit EVE_DEV=1 without Authorization header still delegates to localDev()
+  process.env.NODE_ENV = "development";
+  process.env.EVE_DEV = "1";
+  const eveDevEnv: NodeJS.ProcessEnv = { NODE_ENV: "development", EVE_DEV: "1" };
+  const devResult = await expectAuthSuccess(
+    new Request("http://127.0.0.1:3000/eve/v1/session", { method: "POST" }),
+    buildEveChannelAuth({ env: eveDevEnv }),
+  );
+  assert.equal(devResult.authenticator, "local-dev");
+
+  // Explicit EVE_DEV=1 WITH Authorization header when secret is missing fails 503 (never falls through)
+  await expectAuthRejected(
+    new Request("http://127.0.0.1:3000/eve/v1/session", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}` },
+    }),
+    buildEveChannelAuth({ env: eveDevEnv }),
+    503,
+    "EVE_DEV with bearer header and missing secret returns 503",
+  );
+});
+
+test("monorepo root .env fallback loads shared secret in non-prod dev only and respects precedence", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qm_monorepo_env_"));
+  const envPath = path.join(tmpDir, ".env");
+  try {
+    fs.writeFileSync(
+      envPath,
+      [
+        "# comment line",
+        'QUEUEMIND_AUTH_SECRET="monorepo-shared-secret-at-least-32-chars!"',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const devEnv: NodeJS.ProcessEnv = { NODE_ENV: "development" };
+    assert.equal(
+      readMonorepoDevAuthSecret(devEnv, envPath),
+      "monorepo-shared-secret-at-least-32-chars!",
+    );
+    assert.equal(
+      resolveConfiguredAuthSecret(undefined, devEnv, {
+        allowMonorepoEnvFallback: true,
+        monorepoEnvPath: envPath,
+      }),
+      "monorepo-shared-secret-at-least-32-chars!",
+    );
+
+    // Explicit env.QUEUEMIND_AUTH_SECRET takes precedence over fallback
+    assert.equal(
+      resolveConfiguredAuthSecret(
+        undefined,
+        { NODE_ENV: "development", QUEUEMIND_AUTH_SECRET: "explicit-agent-secret-overrides-32chars!" },
+        { allowMonorepoEnvFallback: true, monorepoEnvPath: envPath },
+      ),
+      "explicit-agent-secret-overrides-32chars!",
+    );
+
+    // Production and test runtimes NEVER read parent .env fallback
+    assert.equal(readMonorepoDevAuthSecret({ NODE_ENV: "production" }, envPath), undefined);
+    assert.equal(readMonorepoDevAuthSecret({ QUEUEMIND_ENV: "production" }, envPath), undefined);
+    assert.equal(readMonorepoDevAuthSecret({ NODE_ENV: "test" }, envPath), undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

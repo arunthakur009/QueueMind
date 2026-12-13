@@ -2,6 +2,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 // Node 25/26 defines global localStorage/sessionStorage getters without a backing
 // --localstorage-file, causing Vitest's jsdom populateGlobal to skip copying jsdom's
 // Storage instances onto globalThis/window. Expose jsdom's real Storage objects here.

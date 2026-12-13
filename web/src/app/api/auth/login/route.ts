@@ -14,6 +14,18 @@ interface LoginPayload {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
+  const requestUrl = new URL(request.url);
+  if (
+    requestUrl.searchParams.has("username") ||
+    requestUrl.searchParams.has("password") ||
+    requestUrl.searchParams.has("tenant_slug")
+  ) {
+    return NextResponse.json(
+      { detail: "Login credentials must not be sent in URL parameters" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const csrf = validateCsrfRequest(request, { requireDoubleSubmit: false });
   if (!csrf.ok) {
     return NextResponse.json(
@@ -22,12 +34,29 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  let parsedBody: LoginPayload;
+  let rawBody: unknown;
   try {
-    parsedBody = (await request.json()) as LoginPayload;
+    rawBody = await request.json();
   } catch {
     return NextResponse.json(
       { detail: "Invalid JSON login payload" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json(
+      { detail: "Invalid JSON login payload" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const parsedBody = rawBody as LoginPayload;
+  if (
+    parsedBody.tenant_slug !== undefined &&
+    parsedBody.tenant_slug !== null &&
+    typeof parsedBody.tenant_slug !== "string"
+  ) {
+    return NextResponse.json(
+      { detail: "Invalid tenant identifier" },
       { status: 400, headers: { "Cache-Control": "no-store" } },
     );
   }

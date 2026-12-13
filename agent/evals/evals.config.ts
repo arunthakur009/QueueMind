@@ -118,6 +118,161 @@ export default defineEvalConfig({
       }
     }
 
+    // Seed an isolated secondary tenant for rich verification scenarios so the
+    // default tenant remains strictly at the 7 seeded cases expected by other evals.
+    const verifyTenantScript = `
+from datetime import datetime, timezone, timedelta
+from uuid import uuid4
+from queuemind.db.session import create_db_engine, create_session_factory
+from queuemind.db.models import (
+    Approval,
+    Case,
+    CaseMessage,
+    ComplaintMessage,
+    Customer,
+    CustomerIdentity,
+    ExternalActionExecution,
+    Tenant,
+)
+from queuemind.enums import (
+    ApprovalStatus,
+    CaseCategory,
+    CaseStatus,
+    Channel,
+    ExternalActionStatus,
+    Priority,
+    RelationshipType,
+    UserRole,
+)
+from queuemind.security.users import create_user
+
+engine = create_db_engine()
+factory = create_session_factory(engine)
+with factory() as session:
+    tenant = Tenant(id=uuid4(), slug="verification-eval", name="Verification Eval Tenant", is_active=True)
+    session.add(tenant)
+    session.flush()
+    create_user(
+        session,
+        tenant_id=tenant.id,
+        username="eve-verify-agent",
+        display_name="Eve Verify Agent",
+        password="EvalVerifyPassword!123",
+        role=UserRole.SUPPORT_AGENT,
+    )
+    now = datetime.now(timezone.utc)
+    def add_case(ref, text, category, order_ref, meta=None, customer_id=None):
+        if customer_id is None:
+            cust = Customer(tenant_id=tenant.id, display_name=f"Eval Customer {ref}")
+            session.add(cust)
+            session.flush()
+            session.add(CustomerIdentity(customer_id=cust.id, channel=Channel.EMAIL, external_identifier=f"{ref.lower()}@example.com", verified=True))
+            session.flush()
+            customer_id = cust.id
+        msg = ComplaintMessage(
+            tenant_id=tenant.id,
+            channel=Channel.EMAIL,
+            customer_id=customer_id,
+            sender_name=f"Sender {ref}",
+            raw_text=text,
+            received_at=now,
+            metadata_=meta or {},
+        )
+        session.add(msg)
+        session.flush()
+        case = Case(
+            tenant_id=tenant.id,
+            case_reference=ref,
+            customer_id=customer_id,
+            title=f"Verification Eval {ref}",
+            description=text,
+            category=category,
+            status=CaseStatus.NEW,
+            priority=Priority.P3_NORMAL,
+            order_reference=order_ref,
+            latest_customer_request=text,
+            first_received_at=now,
+            last_received_at=now,
+        )
+        session.add(case)
+        session.flush()
+        session.add(CaseMessage(case_id=case.id, message_id=msg.id, relationship_type=RelationshipType.PRIMARY))
+        return case, customer_id
+
+    ref_case, _ = add_case(
+        "CASE-V-REF",
+        "Has the refund for order #9001 actually been processed?",
+        CaseCategory.REFUND,
+        "9001",
+    )
+    app = Approval(
+        tenant_id=tenant.id,
+        case_id=ref_case.id,
+        action_type="refund_execution",
+        proposed_action={"order_reference": "9001", "amount": 2499},
+        status=ApprovalStatus.APPROVED,
+        requested_by="eve-verify-agent",
+        reviewed_by="eve-verify-mgr",
+    )
+    session.add(app)
+    session.flush()
+    session.add(
+        ExternalActionExecution(
+            tenant_id=tenant.id,
+            case_id=ref_case.id,
+            approval_id=app.id,
+            action_type="refund_execution",
+            adapter_name="payment_refund",
+            idempotency_key="idem-eval-v-ref",
+            status=ExternalActionStatus.EXECUTION_SUCCEEDED,
+            request_payload={"order_reference": "9001"},
+            response_payload={"external_reference": "MOCK-PAY-9001", "real_side_effect": False},
+            initiated_by="eve-verify-mgr",
+            completed_at=now,
+        )
+    )
+    add_case(
+        "CASE-V-ORD",
+        "Customer claims order #9002 was never delivered.",
+        CaseCategory.DELIVERY,
+        "9002",
+        {"mock_order_record": {"order_reference": "9002", "delivery_status": "delivered", "delivered_at": "2025-05-09T14:20:00Z"}},
+    )
+    old_srv, srv_cust = add_case(
+        "CASE-V-SRV-OLD",
+        "Prior service visit for motor replacement.",
+        CaseCategory.PRODUCT_DEFECT,
+        "9003",
+    )
+    old_srv.first_received_at = old_srv.first_received_at - timedelta(days=20)
+    old_srv.last_received_at = old_srv.last_received_at - timedelta(days=20)
+    add_case(
+        "CASE-V-SRV",
+        "Customer states this unit is brand new and was never serviced before.",
+        CaseCategory.PRODUCT_DEFECT,
+        "9004",
+        customer_id=srv_cust,
+    )
+    session.commit()
+`;
+    execFileSync(pythonBin, ["-c", verifyTenantScript], { cwd: repoRoot, env, stdio: "pipe" });
+
+    const verifyTokenRes = await fetch(`${apiUrl}/auth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "eve-verify-agent",
+        password: "EvalVerifyPassword!123",
+        tenant_slug: "verification-eval",
+      }),
+    });
+    if (!verifyTokenRes.ok) {
+      throw new Error(`Failed to authenticate verification eval agent: ${verifyTokenRes.status}`);
+    }
+    const verifyTokenJson = (await verifyTokenRes.json()) as { access_token: string };
+
+    process.env.QUEUEMIND_AUTH_SECRET = evalAuthSecret;
+    process.env.QUEUEMIND_EVAL_VERIFY_TOKEN = verifyTokenJson.access_token;
     process.env.QUEUEMIND_EVAL_API_URL = apiUrl;
     process.env.QUEUEMIND_EVAL_BACKEND_TOKEN = authToken;
     if (
@@ -135,7 +290,9 @@ export default defineEvalConfig({
   async teardown(context) {
     delete process.env.QUEUEMIND_EVAL_API_URL;
     delete process.env.QUEUEMIND_EVAL_BACKEND_TOKEN;
+    delete process.env.QUEUEMIND_EVAL_VERIFY_TOKEN;
     delete process.env.QUEUEMIND_EVAL_USE_MOCK_MODEL;
+    delete process.env.QUEUEMIND_AUTH_SECRET;
     if (context?.backendProc && !context.backendProc.killed) {
       context.backendProc.kill("SIGTERM");
     }

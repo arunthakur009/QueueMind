@@ -76,6 +76,7 @@ from queuemind.schemas.api import (
     ReadyResponse,
     UserCreateRequest,
     UserRead,
+    VerificationFindingResponse,
 )
 from queuemind.schemas.case import CaseRead
 from queuemind.schemas.complaint import ComplaintMessageRead
@@ -91,6 +92,12 @@ from queuemind.security.passwords import verify_password
 from queuemind.security.rate_limit import SlidingWindowRateLimiter
 from queuemind.security.tokens import create_access_token
 from queuemind.security.users import UserAlreadyExistsError, create_user
+from queuemind.verification import (
+    verify_installation_history,
+    verify_order_record,
+    verify_refund_status,
+    verify_service_history,
+)
 
 PRIORITY_ORDER: dict[Priority, int] = {
     Priority.P0_CRITICAL: 0,
@@ -502,8 +509,9 @@ def create_app() -> FastAPI:
             .join(Tenant, User.tenant_id == Tenant.id)
             .where(User.username == payload.username.strip())
         )
-        if payload.tenant_slug:
-            stmt = stmt.where(Tenant.slug == payload.tenant_slug.strip())
+        cleaned_tenant = payload.tenant_slug.strip() if payload.tenant_slug else ""
+        if cleaned_tenant:
+            stmt = stmt.where(Tenant.slug == cleaned_tenant)
         else:
             stmt = stmt.where(Tenant.slug == "default")
 
@@ -1564,6 +1572,65 @@ def create_app() -> FastAPI:
             session, tenant_id=principal.tenant_id, case_id=case.id
         )
         return [ExternalActionExecutionRead.model_validate(e) for e in executions]
+
+    def _run_case_verification(
+        case_id: str,
+        principal: AuthenticatedPrincipal,
+        session: Session,
+        verifier,
+    ) -> VerificationFindingResponse:
+        case = _resolve_case(
+            session, case_id, tenant_id=principal.tenant_id, actor_id=principal.username
+        )
+        return verifier(session, case)
+
+    @application.get(
+        "/cases/{case_id}/verification/order",
+        response_model=VerificationFindingResponse,
+        tags=["verification"],
+    )
+    def verify_case_order_endpoint(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> VerificationFindingResponse:
+        return _run_case_verification(case_id, principal, session, verify_order_record)
+
+    @application.get(
+        "/cases/{case_id}/verification/refund",
+        response_model=VerificationFindingResponse,
+        tags=["verification"],
+    )
+    def verify_case_refund_endpoint(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> VerificationFindingResponse:
+        return _run_case_verification(case_id, principal, session, verify_refund_status)
+
+    @application.get(
+        "/cases/{case_id}/verification/installation",
+        response_model=VerificationFindingResponse,
+        tags=["verification"],
+    )
+    def verify_case_installation_endpoint(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> VerificationFindingResponse:
+        return _run_case_verification(case_id, principal, session, verify_installation_history)
+
+    @application.get(
+        "/cases/{case_id}/verification/service-history",
+        response_model=VerificationFindingResponse,
+        tags=["verification"],
+    )
+    def verify_case_service_history_endpoint(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> VerificationFindingResponse:
+        return _run_case_verification(case_id, principal, session, verify_service_history)
 
     return application
 

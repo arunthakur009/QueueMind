@@ -123,18 +123,49 @@ export async function loginOperator(payload: {
   password: string;
   tenant_slug?: string;
 }): Promise<SafeLoginResponse> {
-  const response = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Correlation-ID": generateCorrelationId(),
-    },
-    credentials: "same-origin",
-    body: JSON.stringify(payload),
-  });
-  const body = (await response.json().catch(() => ({}))) as { detail?: string } & Partial<SafeLoginResponse>;
+  const trimmedTenant = payload.tenant_slug?.trim();
+  const correlationId = generateCorrelationId();
+  let response: Response;
+  try {
+    response = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Correlation-ID": correlationId,
+      },
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify({
+        username: payload.username.trim(),
+        password: payload.password,
+        ...(trimmedTenant ? { tenant_slug: trimmedTenant } : {}),
+      }),
+    });
+  } catch {
+    throw new BackendApiError(
+      0,
+      "Unable to reach the authentication service. Please check your connection and try again.",
+      correlationId,
+    );
+  }
+
+  const body = (await response.json().catch(() => ({}))) as { detail?: unknown } & Partial<SafeLoginResponse>;
   if (!response.ok || !body.user) {
-    throw new Error(body.detail ?? `Login failed (${response.status})`);
+    const safeDetail =
+      typeof body.detail === "string" && body.detail.trim().length > 0
+        ? body.detail
+        : response.status === 401
+          ? "Invalid username or password."
+          : response.status === 403
+            ? "Access denied by security or origin policy."
+            : response.status === 429
+              ? "Too many login attempts. Please wait and try again."
+              : `Login failed (${response.status})`;
+    throw new BackendApiError(
+      response.status,
+      safeDetail,
+      response.headers.get("X-Correlation-ID") ?? correlationId,
+    );
   }
   return body as SafeLoginResponse;
 }

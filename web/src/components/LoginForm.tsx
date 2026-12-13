@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import { loginOperator } from "@/lib/client-api";
+import { useHydrated } from "@/lib/use-hydrated";
 
 export function LoginForm() {
   const router = useRouter();
@@ -11,34 +12,48 @@ export function LoginForm() {
   const [tenantSlug, setTenantSlug] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const hydrated = useHydrated();
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!hydrated || submittingRef.current) {
+      return;
+    }
+
     setError(null);
     const trimmedUser = username.trim();
+    const trimmedTenant = tenantSlug.trim();
     if (!trimmedUser || !password) {
       setError("Please enter both username and password.");
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await loginOperator({
         username: trimmedUser,
         password,
-        ...(tenantSlug.trim() ? { tenant_slug: tenantSlug.trim() } : {}),
+        ...(trimmedTenant ? { tenant_slug: trimmedTenant } : {}),
       });
       router.replace("/");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
-    } finally {
+      submittingRef.current = false;
       setSubmitting(false);
+      setError(err instanceof Error ? err.message : "Authentication failed");
     }
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4" aria-label="Operator login form">
+    <form
+      method="post"
+      onSubmit={handleSubmit}
+      noValidate
+      className="space-y-4"
+      aria-label="Operator login form"
+    >
       {error ? (
         <div
           role="alert"
@@ -61,7 +76,7 @@ export function LoginForm() {
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           disabled={submitting}
-          placeholder="e.g. ops_lead"
+          placeholder="e.g. demo-admin"
           className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
         />
       </div>
@@ -102,7 +117,7 @@ export function LoginForm() {
 
       <button
         type="submit"
-        disabled={submitting}
+        disabled={!hydrated || submitting}
         className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {submitting ? "Signing in..." : "Sign in to QueueMind"}

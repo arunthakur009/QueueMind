@@ -50,7 +50,7 @@ curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/login
 podman exec queuemind_agent_1 node -e "fetch('http://127.0.0.1:4274/eve/v1/health').then(async r=>console.log(r.status, await r.text()))"
 ```
 
-## 4. Seed & Provision Initial Admin (Staging / Verification Only)
+## 4. Seed & Provision Operators (Demo / Verification Environments)
 
 ```bash
 podman exec queuemind_backend_1 python -m scripts.seed
@@ -59,6 +59,14 @@ podman exec -it queuemind_backend_1 python -m scripts.create_user \
   --display-name "Operations Admin" \
   --role admin
 ```
+
+For dedicated hackathon/demo evaluations (`QUEUEMIND_ENV=demo` set in `.env`), idempotently provision the five shared public demo accounts (`demo-admin`, `demo-ops`, `demo-manager`, `demo-agent`, `demo-agent-2`, password `QueueMindDemo2026!`) into PostgreSQL:
+
+```bash
+podman exec -e QUEUEMIND_ENABLE_DEMO_USERS=true queuemind_backend_1 python -m scripts.seed_demo_users
+```
+
+> **Guardrail:** `scripts.seed_demo_users` refuses execution when `QUEUEMIND_ENV=production` or when `QUEUEMIND_ENABLE_DEMO_USERS` is unset/`false`. Public hackathon demo credentials are strictly for isolated synthetic-data demo deployments.
 
 ## 5. Restart, Stop & Destructive Cleanup
 

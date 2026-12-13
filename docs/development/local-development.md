@@ -35,6 +35,14 @@ QUEUEMIND_INIT_PASS='ChangeMeStrongPass123!' python -m scripts.create_user \
   --password-env QUEUEMIND_INIT_PASS
 ```
 
+Or for local evaluation of multi-role workflows, explicitly opt in to the five public non-production demo accounts (`demo-admin`, `demo-ops`, `demo-manager`, `demo-agent`, `demo-agent-2`, password `QueueMindDemo2026!`):
+
+```bash
+QUEUEMIND_ENABLE_DEMO_USERS=true python -m scripts.seed_demo_users
+```
+
+*(Disabled by default, rejected when `QUEUEMIND_ENV=production`, and strictly local/isolated unless run against your shared deployment database.)*
+
 Start FastAPI on port `8000` (Terminal 1):
 
 ```bash

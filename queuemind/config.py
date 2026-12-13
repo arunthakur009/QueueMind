@@ -30,7 +30,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    env: Literal["development", "test", "production"] = "development"
+    env: Literal["development", "test", "demo", "production"] = "development"
     database_url: str = Field(
         default="sqlite:///./queuemind.db",
         validation_alias=AliasChoices("QUEUEMIND_DATABASE_URL", "DATABASE_URL"),
@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     auth_rate_limit_requests: int = Field(default=20, ge=1, le=10_000)
     allow_sqlite_in_production: bool = False
     auth_require_issuer_audience: bool = False
+    enable_demo_users: bool = False
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -77,13 +78,13 @@ class Settings(BaseSettings):
         return value
 
     def resolved_auth_secret(self) -> str:
-        """Return configured auth secret or an ephemeral dev/test secret (never in production)."""
+        """Return configured auth secret or an ephemeral dev/test secret (never in prod/demo)."""
         global _EPHEMERAL_DEV_SECRET
         if self.auth_secret and len(self.auth_secret.strip()) >= 32:
             return self.auth_secret.strip()
-        if self.env == "production":
+        if self.env in {"production", "demo"}:
             raise ValueError(
-                "QUEUEMIND_AUTH_SECRET must be set to at least 32 characters in production."
+                f"QUEUEMIND_AUTH_SECRET must be set to at least 32 characters in {self.env}."
             )
         if self.auth_secret and self.auth_secret.strip():
             return self.auth_secret.strip()
@@ -92,16 +93,20 @@ class Settings(BaseSettings):
         return _EPHEMERAL_DEV_SECRET
 
     def validate_production_settings(self) -> None:
-        """Fail fast if production deployment settings are insecure."""
-        if self.env != "production":
+        """Fail fast if production or public demo deployment settings are insecure."""
+        if self.env not in {"production", "demo"}:
             return
         self.resolved_auth_secret()
+        if "*" in self.cors_origins:
+            raise ValueError(f"Wildcard '*' CORS origin is not allowed in {self.env} mode.")
+        if self.env != "production":
+            return
+        if self.enable_demo_users:
+            raise ValueError("QUEUEMIND_ENABLE_DEMO_USERS=true is forbidden in production mode.")
         if not self.allow_sqlite_in_production and self.database_url.startswith("sqlite"):
             raise ValueError(
                 "SQLite is not permitted in production mode. Set DATABASE_URL to PostgreSQL."
             )
-        if "*" in self.cors_origins:
-            raise ValueError("Wildcard '*' CORS origin is not allowed in production mode.")
 
 
 @lru_cache

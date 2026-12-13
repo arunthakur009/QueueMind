@@ -239,6 +239,66 @@ describe("Stage 3 BFF Authentication & Cookie Security", () => {
     });
   });
 
+  it("rejects login credentials in URL query params and omits blank tenant_slug forwarding", async () => {
+    const exp = Math.floor(Date.now() / 1000) + 1800;
+    const rawJwt = createFakeJwt({ sub: "user-1", exp, iss: "queuemind-api", aud: "queuemind" });
+
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const queryReject = await loginPost(
+      new Request("http://localhost:3000/api/auth/login?username=demo-admin&password=secret", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+        body: JSON.stringify({ username: "demo-admin", password: "secret" }),
+      }),
+    );
+    expect(queryReject.status).toBe(400);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: rawJwt,
+          token_type: "bearer",
+          expires_in: 1800,
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            tenant_id: "00000000-0000-4000-8000-000000000001",
+            username: "demo-admin",
+            display_name: "Demo Admin",
+            role: "admin",
+            is_active: true,
+            created_at: "2026-12-12T00:00:00Z",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const blankTenantResp = await loginPost(
+      new Request("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          username: "demo-admin",
+          password: "secret-password",
+          tenant_slug: "",
+        }),
+      }),
+    );
+    expect(blankTenantResp.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const forwardedBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(forwardedBody).toEqual({
+      username: "demo-admin",
+      password: "secret-password",
+    });
+    expect("tenant_slug" in forwardedBody).toBe(false);
+    expect(consoleSpy).not.toHaveBeenCalled();
+    consoleSpy.mockRestore();
+  });
+
   it("clears both cookies on authenticated CSRF-valid logout and blocks CSRF-invalid logout", async () => {
     const validJwt = createFakeJwt({
       sub: "user-1",

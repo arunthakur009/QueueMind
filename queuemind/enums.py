@@ -130,3 +130,21 @@ class SupportTeam(StrEnum):
     PRODUCT_SUPPORT = "product_support"
     ORDERS_FULFILLMENT = "orders_fulfillment"
     REFUNDS_BILLING = "refunds_billing"
+
+
+class VerificationType(StrEnum):
+    """Read-only company record verification domains."""
+
+    ORDER = "order"
+    REFUND = "refund"
+    INSTALLATION = "installation"
+    SERVICE_HISTORY = "service_history"
+
+
+class VerificationStatus(StrEnum):
+    """Outcome distinguishing verified, contradicted, unverified, and unavailable evidence."""
+
+    VERIFIED = "verified"
+    CONTRADICTED = "contradicted"
+    UNVERIFIED = "unverified"
+    UNAVAILABLE = "unavailable"

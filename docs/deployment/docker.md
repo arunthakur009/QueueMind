@@ -23,6 +23,29 @@ curl -fsS http://127.0.0.1:8000/ready
 curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/login
 ```
 
+## Provision Seeded Data & Public Demo Accounts (Hackathon / Staging Deployments Only)
+
+Seed the synthetic complaint dataset cleanly once migrations complete:
+
+```bash
+docker compose exec backend python -m scripts.seed
+```
+
+To provision the five shared **public hackathon demo accounts** (`demo-admin`, `demo-ops`, `demo-manager`, `demo-agent`, `demo-agent-2`, password `QueueMindDemo2026!`) into the shared PostgreSQL deployment, run against a dedicated **non-production** (`QUEUEMIND_ENV=demo`) isolated synthetic-data deployment only:
+
+```bash
+# Against a Docker Compose stack deployed with QUEUEMIND_ENV=demo:
+docker compose exec -e QUEUEMIND_ENABLE_DEMO_USERS=true backend python -m scripts.seed_demo_users
+
+# Or directly from a workstation/CI runner targeting the shared PostgreSQL DSN:
+QUEUEMIND_ENV=demo \
+QUEUEMIND_ENABLE_DEMO_USERS=true \
+DATABASE_URL="postgresql+psycopg://queuemind:<db-password>@<shared-postgres-host>:5432/queuemind" \
+  python -m scripts.seed_demo_users
+```
+
+> **Security Note:** Provisioning is disabled by default and **explicitly rejected when `QUEUEMIND_ENV=production`**. These credentials are public hackathon demo accounts and must never be used in real production environments. For non-demo environments, provision unique operator credentials with `python -m scripts.create_user`.
+
 ## Stop & Volume Warning
 
 ```bash

@@ -126,7 +126,8 @@ cp web/.env.example web/.env.local
 
 | Variable | Service(s) | Required | Default | Sensitive |
 | --- | --- | --- | --- | --- |
-| `QUEUEMIND_ENV` | Backend, Eve | Optional | `development` | No |
+| `QUEUEMIND_ENV` | Backend, Eve | Optional | `development` (`demo` for public hackathon deploys) | No |
+| `QUEUEMIND_ENABLE_DEMO_USERS` | `scripts.seed_demo_users` | Demo CLI only | `false` (disabled by default; blocked in `production`) | No |
 | `QUEUEMIND_DATABASE_URL` / `DATABASE_URL` | Backend, Migrate | Production | `sqlite:///./queuemind.db` | Yes (DSN password) |
 | `QUEUEMIND_AUTH_SECRET` | Backend, Eve | **Production** (>= 32 chars) | Ephemeral (dev/test backend only) | **Yes** |
 | `QUEUEMIND_AUTH_REQUIRE_ISSUER_AUDIENCE` | Backend | Optional | `false` (`true` always on Eve) | No |
@@ -285,9 +286,46 @@ docker compose logs --tail=200
 
 Inspecting [scripts/seed.py](scripts/seed.py) confirms:
 - `python -m scripts.seed` idempotently inserts **7 fictional customers, 8 complaint messages, and 7 consolidated cases (`CASE-0001`–`CASE-0007`)** into the `default` tenant (`CASE-0003` represents a safety hazard; `CASE-0001` consolidates two chronological messages).
-- **Zero default user accounts or passwords are created by `scripts.seed`.**
+- **Zero default user accounts or passwords are created by `scripts.seed` or during FastAPI startup.**
 
-Provision an operator account explicitly:
+### Public Hackathon Demo Accounts (Non-Production Demo Deployments Only)
+
+> **Security Warning:** The credentials below are **public, intentionally shared credentials** for hackathon judges, evaluators, and teammates using the **isolated synthetic-data demo deployment**. **Never** provision these accounts in a real production environment (`scripts.seed_demo_users` explicitly rejects `QUEUEMIND_ENV=production` and is disabled by default).
+
+| Role | Username | Password | Scope / Permissions Summary |
+| --- | --- | --- | --- |
+| `admin` | `demo-admin` | `QueueMindDemo2026!` | Full tenant admin (`GET/POST /users`, `/admin`, `/audit`, approvals, mock executions) |
+| `ops_lead` | `demo-ops` | `QueueMindDemo2026!` | Approvals, P0/P1 closure, `GET /audit/logs`, `GET /audit/verify`, `GET /metrics` |
+| `support_manager` | `demo-manager` | `QueueMindDemo2026!` | Case assignment, P0/P1/`ESCALATED` closure, `GET /users`, approval decisions & mock execution |
+| `support_agent` | `demo-agent` | `QueueMindDemo2026!` | Queue/cases read, run deterministic assessments, propose approvals (cannot approve/assign/admin) |
+| `support_agent` | `demo-agent-2` | `QueueMindDemo2026!` | Second support agent account for multi-operator triage & anti-self-approval demos |
+
+#### Provisioning Against the Shared PostgreSQL Deployment
+
+Provisioning demo accounts on a local laptop (`sqlite:///./queuemind.db`) does **not** make them available on the shared deployment. Run the idempotent provisioner explicitly against the **shared PostgreSQL database** configured for the hackathon demo deployment (`QUEUEMIND_ENV=demo` + `QUEUEMIND_ENABLE_DEMO_USERS=true`):
+
+```bash
+# Against a shared PostgreSQL deployment (replace credentials/host with your isolated demo RDS/PostgreSQL DSN):
+QUEUEMIND_ENV=demo \
+QUEUEMIND_ENABLE_DEMO_USERS=true \
+DATABASE_URL="postgresql+psycopg://queuemind:<db-password>@<shared-db-host>:5432/queuemind" \
+  python -m scripts.seed_demo_users
+
+# Or inside an existing Compose deployment running with QUEUEMIND_ENV=demo:
+docker compose exec -e QUEUEMIND_ENABLE_DEMO_USERS=true backend python -m scripts.seed_demo_users
+# Podman Compose equivalent:
+podman exec -e QUEUEMIND_ENABLE_DEMO_USERS=true queuemind_backend_1 python -m scripts.seed_demo_users
+```
+
+Provisioning behavior guaranteed by [scripts/seed_demo_users.py](scripts/seed_demo_users.py):
+- Hashes passwords via salted PBKDF2-HMAC-SHA256 (`600,000` iterations); plaintext passwords are never stored.
+- Safely idempotent on repeated runs and never overwrites existing user passwords or roles.
+- Fails closed by default (`QUEUEMIND_ENABLE_DEMO_USERS` unset/`false`) and rejects execution when `QUEUEMIND_ENV=production`.
+- Keeps external refund, order cancellation, and social reply adapters strictly in non-executing mock mode (`real_side_effect=false`).
+
+### Dedicated Admin Provisioning (Private / Staging / Production)
+
+For private local setups or non-demo environments, provision a unique admin operator explicitly:
 
 ```bash
 QUEUEMIND_INIT_PASS='<strong-password-min-8-chars>' .venv/bin/python -m scripts.create_user \
@@ -303,22 +341,20 @@ Available roles (`UserRole`):
 - `ops_lead`: All manager permissions plus global `/audit/logs`, `/audit/verify`, and `/metrics`.
 - `admin`: All ops lead permissions plus user provisioning (`POST /users`).
 
-Once logged in as `admin`, create dedicated accounts via `/admin` (or `scripts.create_user`) and rotate or avoid staging/development credentials in production environments.
+Once logged in as `admin`, create dedicated accounts via `/admin` (or `scripts.create_user`) and rotate or avoid demo credentials in any non-demo environment.
 
 ---
 
-## Application Walkthrough
+## Hackathon Demo Walkthrough & Operator Workflow
 
-1. **Login (`/login`):** Sign in with username, password, and tenant slug (`default` if omitted).
-2. **Review Queue (`/`):** Filter by priority, status, category, or search; P0 safety cases remain highlighted.
-3. **Open Case (`/cases/[caseRef]`):** Inspect summary metrics, customer identities (`Verified` vs. `Unverified`), chronological messages, and attachment metadata notices.
-4. **Inspect or Re-run Assessment:** Review deterministic evidence, missing information, score factors, and overrides, or click **Re-run Assessment**.
-5. **Assign / Update Status:** Managers+ assign support team/agent and transition statuses (`expected_status` prevents stale overwrites).
-6. **Use Eve Assistant (`/assistant`):** Query queue risks or case histories via streaming `useEveAgent`.
-7. **Propose Consequential Action:** Request an action proposal via Eve (`request_action_approval`), confirming Eve's HITL card to persist a `PENDING` FastAPI approval (no side effect occurs). *(Note: `/approvals` currently renders a route placeholder; review and execute approvals inside `/cases/[caseRef]`.)*
-8. **Human Approval & Execution (`/cases/[caseRef]`):** A **different** `support_manager`, `ops_lead`, or `admin` approves/rejects the `PENDING` record and explicitly triggers mock execution (`Idempotency-Key`, `real_side_effect=false`).
-9. **Inspect Audit History & Integrity (`/audit`, `ops_lead`/`admin`):** Filter tenant audit logs and run **Verify Hash Chain** (`GET /audit/verify`).
-10. **Manage Operators (`/admin`, `admin`):** View tenant operator directory and provision new accounts (`POST /users`).
+To evaluate RBAC, anti-self-approval, HITL governance, and deterministic safety prioritization against the shared deployed demo instance (`http://<deployed-host>:3000/login` or local `http://localhost:3000/login`):
+
+1. **Initial Login (`/login`):** Sign in with `demo-agent` / `QueueMindDemo2026!` (leave Tenant Slug blank or enter `default`). Confirm `Support Agent` role badge and restricted navigation (`Admin` and `Audit` remain blocked by backend RBAC).
+2. **Verify Deterministic Safety Prioritization (`/`):** Confirm safety hazard `CASE-0003` is ranked `P0_CRITICAL` above emotional/delivery complaints regardless of sentiment.
+3. **Investigate & Propose Action (`/cases/[caseRef]` & `/assistant`):** Open `CASE-0001` or `CASE-0004`, inspect `Verified` vs. `Unverified` social identities, re-run assessment, or ask Eve in `/assistant` to submit a refund/cancellation approval proposal (`request_action_approval` pauses at Eve's HITL confirmation card and creates a `PENDING` backend approval).
+4. **Test Anti-Self-Approval & Reviewer Separation:** Log out and sign in as `demo-manager` / `QueueMindDemo2026!`. Note that `demo-manager` can approve `demo-agent`'s `PENDING` request, trigger mock execution (`Idempotency-Key`, `real_side_effect=false`), and assign `P0`/`P1` cases, while self-approval on a requester's own proposal is blocked (`403`).
+5. **Audit Ledger & Integrity (`demo-ops` / `demo-admin`):** Sign in as `demo-ops` (`QueueMindDemo2026!`) and visit `/audit` to inspect tenant audit events and run **Verify Hash Chain** (`GET /audit/verify`).
+6. **Operator Management (`demo-admin` only):** Sign in as `demo-admin` (`QueueMindDemo2026!`) and visit `/admin` to view tenant users (without any password hashes) and provision additional evaluator accounts via `POST /users`.
 
 ---
 
@@ -403,7 +439,7 @@ Full list: [Known Limitations](docs/reference/limitations.md).
 QueueMind/
 ├── queuemind/          # FastAPI backend, deterministic intelligence, security, audit, DB models, mocks
 ├── alembic/            # Alembic database migration environment & revisions
-├── scripts/            # CLI utilities (init_db, seed, create_user, verify_audit, run_benchmark)
+├── scripts/            # CLI utilities (init_db, seed, seed_demo_users, create_user, verify_audit, run_benchmark)
 ├── tests/              # Python unit, intelligence, security, governance, Postgres & E2E tests
 ├── agent/              # Vercel Eve 1.11.0 agent, tools, specialist subagents, channel auth, tests & evals
 ├── web/                # Next.js 16 operator dashboard & same-origin BFF

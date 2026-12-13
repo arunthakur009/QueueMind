@@ -1,3 +1,6 @@
+import { act } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptySessionView, foldEvents } from "eve/events";
@@ -282,5 +285,65 @@ describe("Stage 5 Deliverable A — Eve Assistant (mocked Eve client)", () => {
         { interactionId: "int-approval-1", optionId: "approve" },
       ]),
     );
+  });
+
+  it("defers sessionStorage restoration until after React hydrateRoot without hydration mismatches", async () => {
+    window.sessionStorage.setItem(
+      `qm_eve_session:${OP_ALICE.tenant_id}:${OP_ALICE.user_id}`,
+      JSON.stringify({ sessionId: "sess_ssr_safe_42", streamIndex: 3 }),
+    );
+
+    const observedOptions: Array<UseEveAgentOptions | undefined> = [];
+    useEveAgentMock.mockImplementation((opts?: UseEveAgentOptions) => {
+      observedOptions.push(opts);
+      return makeAgentReturn({
+        session: opts?.initialSession,
+        status: opts?.resume ? "resuming" : "idle",
+      });
+    });
+
+    const ssrHtml = renderToString(<AssistantWorkspace principalOverride={OP_ALICE} />);
+    expect(ssrHtml).toContain("New session ready");
+    expect(ssrHtml).not.toContain("sess_ssr_safe_42");
+    expect(observedOptions[0]?.initialSession).toBeUndefined();
+    expect(observedOptions[0]?.resume).toBe(false);
+
+    const container = document.createElement("div");
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+    const hydrationErrors: unknown[] = [];
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
+      hydrationErrors.push(args);
+    });
+
+    try {
+      let root: ReturnType<typeof hydrateRoot> | null = null;
+      await act(async () => {
+        root = hydrateRoot(container, <AssistantWorkspace principalOverride={OP_ALICE} />, {
+          onRecoverableError: (err) => hydrationErrors.push(err),
+        });
+      });
+
+      expect(hydrationErrors).toEqual([]);
+      // First hydration pass matched SSR (initialSession undefined), then restored post-hydration
+      expect(observedOptions.some((o) => o?.initialSession === undefined && o?.resume === false)).toBe(
+        true,
+      );
+      expect(
+        observedOptions.some(
+          (o) => o?.initialSession?.sessionId === "sess_ssr_safe_42" && o?.resume === true,
+        ),
+      ).toBe(true);
+      expect(container.querySelector('[data-testid="eve-session-id"]')).toHaveTextContent(
+        "Session sess_ssr_safe_…",
+      );
+
+      await act(async () => {
+        root?.unmount();
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+      container.remove();
+    }
   });
 });

@@ -23,12 +23,14 @@ Verify all hash-chained `audit_logs` records per tenant:
 
 Any non-zero exit code or `valid: false` response indicates hash-chain breakage or unsealed records and requires database audit investigation.
 
-## Operator Walkthrough
+## Operator Walkthrough & Public Hackathon Demo Flow
+
+On dedicated hackathon/demo deployments (where public non-production demo accounts have been provisioned with `QUEUEMIND_ENV=demo QUEUEMIND_ENABLE_DEMO_USERS=true python -m scripts.seed_demo_users`), evaluators may use the shared password `QueueMindDemo2026!` with `demo-agent`, `demo-agent-2`, `demo-manager`, `demo-ops`, or `demo-admin` on the `default` tenant. *(Never enable these public accounts in real production.)*
 
 1. **Sign In (`/login`):** Enter operator credentials (and optional tenant slug, defaulting to `default`).
 2. **Triage Queue (`/`):** Review cases sorted `P0_CRITICAL` -> `P4_LOW`, filter by priority/status/category/search, and monitor KPIs.
 3. **Investigate Case (`/cases/[caseRef]`):** Review customer identities (distinguishing verified vs unverified social handles), chronological messages, attachment metadata notices, and deterministic evidence/missing-info fields.
 4. **Re-run Assessment / Triage:** Trigger `Re-run Assessment`, assign team/operator (`support_manager`+ only), or advance workflow status (`P0`/`P1`/`ESCALATED` closure requires `support_manager`+ and a reason).
-5. **Eve Assistant (`/assistant`):** Ask triage or history questions via streaming `useEveAgent`; confirm any `request_action_approval` HITL card to create a `PENDING` approval in FastAPI.
-6. **Approve & Execute (`/cases/[caseRef]`):** A **different** `support_manager`, `ops_lead`, or `admin` approves/rejects the `PENDING` proposal and explicitly triggers mock adapter execution (`Idempotency-Key`, `real_side_effect=false`).
-7. **Audit & Admin (`/audit`, `/admin`):** `ops_lead`/`admin` inspect global logs and verify hash integrity; `admin` provisions new tenant operators.
+5. **Eve Assistant (`/assistant`):** Ask triage or history questions via streaming `useEveAgent` (or delegate order/refund/installation/service-history verification to read-only `verification_specialist`); confirm any `request_action_approval` HITL card to create a `PENDING` approval in FastAPI.
+6. **Approve & Execute (`/cases/[caseRef]`):** Sign in as a **different** `support_manager`, `ops_lead`, or `admin` (`demo-manager` / `demo-ops` / `demo-admin`), approve/reject the `PENDING` proposal from `demo-agent`, and explicitly trigger mock adapter execution (`Idempotency-Key`, `real_side_effect=false`).
+7. **Audit & Admin (`/audit`, `/admin`):** `ops_lead`/`admin` (`demo-ops`, `demo-admin`) inspect global logs and verify hash integrity (`GET /audit/verify`); `admin` (`demo-admin`) provisions new tenant operators.
