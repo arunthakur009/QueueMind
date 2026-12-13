@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     auth_rate_limit_requests: int = Field(default=20, ge=1, le=10_000)
     allow_sqlite_in_production: bool = False
+    auth_require_issuer_audience: bool = False
 
     @field_validator("database_url", mode="before")
     @classmethod

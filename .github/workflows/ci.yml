@@ -1,0 +1,116 @@
+name: QueueMind CI
+
+on:
+  push:
+    branches: ["main", "feat/*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  python-backend:
+    name: Python Backend, Migrations & Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: queuemind_ci
+          POSTGRES_USER: queuemind
+          POSTGRES_PASSWORD: ci_ephemeral_pg_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U queuemind -d queuemind_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run Ruff lint checks
+        run: ruff check .
+      - name: Validate clean PostgreSQL Alembic migrations
+        env:
+          QUEUEMIND_ENV: test
+          QUEUEMIND_DATABASE_URL: postgresql+psycopg://queuemind:ci_ephemeral_pg_password@127.0.0.1:5432/queuemind_ci
+          QUEUEMIND_AUTH_SECRET: ci-test-auth-secret-minimum-32-chars-only
+        run: |
+          python -m alembic upgrade head
+          python -m alembic downgrade base
+          python -m alembic upgrade head
+          python -m scripts.seed
+          python -m scripts.verify_audit
+      - name: Run Python test suite
+        env:
+          QUEUEMIND_ENV: test
+          QUEUEMIND_AUTH_SECRET: ci-test-auth-secret-minimum-32-chars-only
+        run: pytest -q --ignore=tests/integration/test_live_stack_e2e.py
+
+  eve-agent:
+    name: Eve Agent Typecheck, Tests & Mock Evals
+    runs-on: ubuntu-latest
+    env:
+      EVE_TELEMETRY_DISABLED: "1"
+      QUEUEMIND_PYTHON: ${{ github.workspace }}/.venv/bin/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+      - name: Create Python virtual environment and install backend
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e .
+      - name: Install agent dependencies
+        working-directory: agent
+        run: npm ci
+      - name: Typecheck & run agent tests
+        working-directory: agent
+        run: |
+          npm run typecheck
+          npm test
+      - name: Build Eve and run deterministic mock evals
+        working-directory: agent
+        env:
+          QUEUEMIND_USE_MOCK_MODEL: "1"
+        run: |
+          npx eve build --skip-sandbox-prewarm
+          npx eve eval --exclude-tag live
+
+  nextjs-dashboard:
+    name: Next.js Dashboard Typecheck, Lint, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Typecheck, lint, test & build Next.js
+        working-directory: web
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build

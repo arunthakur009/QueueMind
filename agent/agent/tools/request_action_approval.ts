@@ -3,7 +3,7 @@ import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
 
-import { ApprovalSchema, callBackend } from "../lib/backend";
+import { ApprovalSchema, callBackend } from "../lib/backend.ts";
 
 export default defineTool({
   description:
@@ -32,12 +32,13 @@ export default defineTool({
     prompt: ({ input }) =>
       `Approve creating a ${input.actionType} approval request for case ${input.caseId}?`,
   },
-  async execute({ caseId, actionType, proposedAction, requestedBy }) {
+  async execute({ caseId, actionType, proposedAction, requestedBy }, ctx) {
     const idempotencyKey = `approval-${crypto.randomUUID()}`;
     return await callBackend(`/cases/${encodeURIComponent(caseId)}/approvals`, ApprovalSchema, {
       method: "POST",
       idempotencyKey,
       retryable: false,
+      session: ctx.session,
       body: {
         action_type: actionType,
         proposed_action: proposedAction,

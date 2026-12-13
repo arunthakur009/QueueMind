@@ -1,7 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { CaseDetailResponseSchema, callBackend } from "../lib/backend";
+import { CaseDetailResponseSchema, callBackend } from "../lib/backend.ts";
 
 export default defineTool({
   description:
@@ -9,7 +9,9 @@ export default defineTool({
   inputSchema: z.object({
     caseId: z.string().min(1).describe("Case UUID or human-readable case_reference (e.g. CASE-0001)"),
   }),
-  async execute({ caseId }) {
-    return await callBackend(`/cases/${encodeURIComponent(caseId)}`, CaseDetailResponseSchema);
+  async execute({ caseId }, ctx) {
+    return await callBackend(`/cases/${encodeURIComponent(caseId)}`, CaseDetailResponseSchema, {
+      session: ctx.session,
+    });
   },
 });

@@ -118,3 +118,15 @@ class ExternalActionStatus(StrEnum):
     EXECUTION_INITIATED = "EXECUTION_INITIATED"
     EXECUTION_SUCCEEDED = "EXECUTION_SUCCEEDED"
     EXECUTION_FAILED = "EXECUTION_FAILED"
+
+
+class SupportTeam(StrEnum):
+    """Supported operational assignment teams."""
+
+    TRIAGE = "triage"
+    SAFETY_ESCALATION = "safety_escalation"
+    LEGAL_COMPLIANCE = "legal_compliance"
+    FRAUD_RISK = "fraud_risk"
+    PRODUCT_SUPPORT = "product_support"
+    ORDERS_FULFILLMENT = "orders_fulfillment"
+    REFUNDS_BILLING = "refunds_billing"

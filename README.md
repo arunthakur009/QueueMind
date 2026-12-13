@@ -102,19 +102,24 @@ QUEUEMIND_PASS='<strong-password>' .venv/bin/python -m scripts.create_user \
 .venv/bin/python -m scripts.verify_audit
 ```
 
-### 3. Run FastAPI Backend & Eve Agent
+### 3. Run FastAPI Backend, Eve Agent & Operator Dashboard
 
-Requires **Node.js 24+** (`nvm use 24`) for `eve@1.11.0`.
+Requires **Node.js 24+** (`nvm use 24`) for `eve@1.11.0` and `web/` Next.js 16.
 
 ```bash
 # Terminal 1: Start FastAPI backend
 .venv/bin/uvicorn queuemind.api.main:app --reload
 
-# Terminal 2: Validate, build, and start Eve interactive runtime
+# Terminal 2: Validate, build, and start Eve runtime (port 4274 matches web QUEUEMIND_EVE_URL)
 cd agent
 npm run typecheck
 EVE_TELEMETRY_DISABLED=1 npx eve build --skip-sandbox-prewarm
-npm run dev
+PORT=4274 npm run start
+
+# Terminal 3: Start Next.js Operator Dashboard BFF
+cd web
+cp .env.example .env.local
+npm install && npm run build && npm run start
 ```
 
 ---
@@ -130,11 +135,17 @@ npm run dev
 | `POST` | `/auth/token` | Public (rate-limited) | Verify credentials and issue signed Bearer JWT |
 | `GET` | `/auth/me` | Authenticated | Return verified user, role, and tenant context |
 | `POST` | `/users` | `admin` | Provision tenant-scoped RBAC user |
+| `GET` | `/users` | `support_manager`, `ops_lead`, `admin` | Tenant-scoped operator directory (no secret fields) |
 | `GET` | `/metrics` | Authenticated | Tenant-scoped request counts, p50/p95/max latencies, queue size |
 | `GET` | `/audit/verify` | `ops_lead`, `admin` | Verify tenant audit hash chain integrity |
+| `GET` | `/audit/logs` | `ops_lead`, `admin` | Paginated tenant audit explorer (`action`, `case_id`, `actor_id`) |
 | `GET` | `/cases`, `/cases/{id}`, `/cases/{id}/messages` | Authenticated | Tenant-scoped cases & chronological messages |
+| `GET` | `/cases/{id}/audit` | Authenticated | Chronological hash-chained audit timeline for a case |
+| `POST` | `/cases/{id}/assign` | `support_manager`, `ops_lead`, `admin` | Assign validated `SupportTeam` and/or active tenant operator |
+| `POST` | `/cases/{id}/status` | Authenticated (manager+ for P0/P1 closure) | Validated workflow transitions preserving priority & `resolved_at` |
 | `POST` | `/cases/{id}/assess`, `GET` `/cases/{id}/assessments` | Authenticated | Deterministic assessment execution & history |
-| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`) & queue summary |
+| `GET` | `/queue`, `/analytics/summary` | Authenticated | Prioritised queue (`P0`->`P4`, filterable) & queue summary |
+| `GET` | `/approvals` | Authenticated | Tenant-wide paginated approvals inbox + execution state |
 | `POST` | `/cases/{id}/approvals`, `GET` `/cases/{id}/approvals` | Authenticated | Idempotent `PENDING` HITL approval proposal |
 | `POST` | `/approvals/{id}/decision` | `support_manager`, `ops_lead`, `admin` | Server-enforced, anti-self-approval atomic decision (`409` duplicate, `410` expired) |
 | `POST` | `/approvals/{id}/execute`, `GET` `/cases/{id}/executions` | `support_manager`, `ops_lead`, `admin` | Idempotent execution through safe mock adapter boundary |
@@ -186,9 +197,15 @@ npm run eval:live    # requires OPENROUTER_API_KEY + model config in agent/.env.
 - [Phase 4 Security Model](docs/phase-4-security-model.md)
 - [Phase 4 Deployment & Operations Runbook](docs/phase-4-deployment.md)
 - [Phase 4 Evaluation & Hardening Report](docs/phase-4-evaluation.md)
+- [Phase 5 Stage 1 Backend Endpoints](docs/phase-5-stage-1-backend.md)
+- [Phase 5 Stage 2 Eve Channel Auth](docs/phase-5-stage-2-eve-auth.md)
+- [Phase 5 Stage 3 Frontend Foundation](docs/phase-5-stage-3-frontend-foundation.md)
+- [Phase 5 Stage 4 Queue & Case Workspace](docs/phase-5-stage-4-dashboard.md)
+- [Phase 5 Stage 5 Assistant, Audit & Admin](docs/phase-5-stage-5-assistant-audit-admin.md)
+- [Phase 5 Stage 6 Integration & Deployment Validation](docs/phase-5-stage-6-integration-deployment.md)
 
 ### Implemented vs. Planned Boundaries & Known Limitations
 
-- **Implemented:** Deterministic P0–P4 intelligence, PostgreSQL 16 schema/migrations/pooling, multi-tenant isolation, RBAC & JWT auth, hash-chained audit ledger (`scripts.verify_audit`), resilient Eve HTTP client, typed non-executing mock external action adapters, structured JSON logging, and `/metrics`.
+- **Implemented:** Deterministic P0–P4 intelligence, PostgreSQL 16 schema/migrations/pooling, multi-tenant isolation, RBAC & JWT auth, hash-chained audit ledger (`scripts.verify_audit`), resilient Eve HTTP client + `useEveAgent` assistant UI, Next.js BFF operator dashboard (`/`, `/cases/[caseRef]`, `/assistant`, `/audit`, `/admin`), typed non-executing mock external action adapters, structured JSON logging, and `/metrics`.
 - **Planned (Out of Scope):** Live PSP/OMS/social webhooks, distributed Redis rate limiting, PostgreSQL Row-Level Security (RLS), and OIDC/SSO.
-- **Host Note:** Docker & Compose configs (`Dockerfile`, `agent/Dockerfile`, `docker-compose.yml`) are provided but were not runtime-executed on this host because Docker Engine is not installed. PostgreSQL 16 migrations and integration tests were executed directly against a local PostgreSQL 16.15 server.
+- **Host Note:** Docker & Compose configs (`Dockerfile`, `agent/Dockerfile`, `web/Dockerfile`, `docker-compose.yml`) are provided and statically audited, but were not runtime-executed on this host because Docker Engine is not installed. PostgreSQL 16 migrations and live multi-service E2E tests (`FastAPI + Eve + Next.js`) were executed directly against a local PostgreSQL 16.15 server.
