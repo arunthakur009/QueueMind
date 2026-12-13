@@ -15,11 +15,17 @@ import type {
   QueueFilters,
   QueueItemResponse,
   QueueSummaryResponse,
+  ResponseDeliveryAttemptRead,
+  ResponseDraftDecisionRequest,
+  ResponseDraftEditRequest,
+  ResponseDraftRead,
   SafeLoginResponse,
   SafeMeResponse,
   UserCreateRequest,
   UserListFilters,
   UserRead,
+  VerificationFindingResponse,
+  VerificationType,
 } from "./types";
 
 export const CSRF_COOKIE_NAME = "qm_csrf";
@@ -363,6 +369,76 @@ export async function executeApproval(
 ): Promise<ExternalActionExecutionRead> {
   return requestBffJson<ExternalActionExecutionRead>(
     `/api/backend/approvals/${encodeURIComponent(approvalId)}/execute`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: { timeout_seconds: timeoutSeconds },
+    },
+  );
+}
+
+export async function fetchCaseVerification(
+  caseRef: string,
+  domain: VerificationType,
+  signal?: AbortSignal,
+): Promise<VerificationFindingResponse> {
+  const pathSegment = domain === "service_history" ? "service-history" : domain;
+  return requestBffJson<VerificationFindingResponse>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/verification/${pathSegment}`,
+    { signal },
+  );
+}
+
+export async function fetchCaseDrafts(
+  caseRef: string,
+  signal?: AbortSignal,
+): Promise<ResponseDraftRead[]> {
+  return requestBffJson<ResponseDraftRead[]>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/drafts`,
+    { signal },
+  );
+}
+
+export async function editCaseDraft(
+  caseRef: string,
+  draftId: string,
+  payload: ResponseDraftEditRequest,
+): Promise<ResponseDraftRead> {
+  return requestBffJson<ResponseDraftRead>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/drafts/${encodeURIComponent(draftId)}/edit`,
+    { method: "POST", body: payload },
+  );
+}
+
+export async function submitDraftForApproval(
+  caseRef: string,
+  draftId: string,
+): Promise<ResponseDraftRead> {
+  return requestBffJson<ResponseDraftRead>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/drafts/${encodeURIComponent(draftId)}/submit-approval`,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function decideCaseDraft(
+  caseRef: string,
+  draftId: string,
+  payload: ResponseDraftDecisionRequest,
+): Promise<ResponseDraftRead> {
+  return requestBffJson<ResponseDraftRead>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/drafts/${encodeURIComponent(draftId)}/decision`,
+    { method: "POST", body: payload },
+  );
+}
+
+export async function deliverCaseDraft(
+  caseRef: string,
+  draftId: string,
+  idempotencyKey: string,
+  timeoutSeconds = 5.0,
+): Promise<ResponseDeliveryAttemptRead> {
+  return requestBffJson<ResponseDeliveryAttemptRead>(
+    `/api/backend/cases/${encodeURIComponent(caseRef)}/drafts/${encodeURIComponent(draftId)}/deliver`,
     {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },

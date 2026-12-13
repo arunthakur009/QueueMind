@@ -207,6 +207,167 @@ export const VerificationFindingSchema = z.object({
 
 export type VerificationFinding = z.infer<typeof VerificationFindingSchema>;
 
+export const EvidenceProvenanceSchema = z.enum([
+  "verified_company_record",
+  "customer_reported",
+  "unverified_external_claim",
+  "ai_inference",
+  "missing_information",
+]);
+
+export const ResponseTypeSchema = z.enum([
+  "ACKNOWLEDGEMENT",
+  "INFORMATION_REQUEST",
+  "TROUBLESHOOTING_GUIDANCE",
+  "STATUS_UPDATE",
+  "APOLOGY_AND_EXPLANATION",
+  "REFUND_PROPOSAL",
+  "REPLACEMENT_PROPOSAL",
+  "REPAIR_PROPOSAL",
+  "CANCELLATION_PROPOSAL",
+  "SAFETY_ESCALATION",
+  "LEGAL_ESCALATION",
+  "FRAUD_ESCALATION",
+]);
+
+export const ResolutionActionTypeSchema = z.enum([
+  "REFUND",
+  "REPLACEMENT",
+  "REPAIR",
+  "ORDER_CANCELLATION",
+  "TECHNICAL_TROUBLESHOOTING",
+  "SERVICE_APPOINTMENT",
+  "ESCALATION",
+  "REQUEST_ADDITIONAL_INFO",
+]);
+
+export const CustomerSentimentSchema = z.enum([
+  "CALM",
+  "CONCERNED",
+  "FRUSTRATED",
+  "ANGRY",
+  "URGENT_DISTRESS",
+]);
+
+export const DraftStatusSchema = z.enum([
+  "GENERATED",
+  "NEEDS_REVIEW",
+  "PENDING_APPROVAL",
+  "APPROVED",
+  "REJECTED",
+  "EDITED",
+  "READY_FOR_DELIVERY",
+  "SENT",
+  "DELIVERY_FAILED",
+  "SUPERSEDED",
+]);
+
+export const EvidenceReferenceSchema = z.object({
+  ref_id: z.string().min(1),
+  provenance: EvidenceProvenanceSchema,
+  source_label: z.string().min(1),
+  summary: z.string().min(1),
+  is_mock_source: z.boolean().default(false),
+  timestamp: z.string().nullable().optional(),
+});
+
+export const GroundedClaimSchema = z.object({
+  statement: z.string().min(1),
+  provenance: EvidenceProvenanceSchema,
+  evidence_ref_ids: z.array(z.string()).default([]),
+  verified: z.boolean().default(false),
+});
+
+export const ResolutionProposalSchema = z.object({
+  proposed_action: ResolutionActionTypeSchema,
+  reason: z.string().min(1),
+  relevant_evidence: z.array(z.string()).default([]),
+  preconditions: z.array(z.string()).default([]),
+  customer_intent: z.string().min(1),
+  expected_operator_role: z
+    .enum(["support_agent", "support_manager", "ops_lead", "admin"])
+    .default("support_manager"),
+  requires_approval: z.boolean().default(true),
+  unresolved_uncertainty: z.array(z.string()).default([]),
+  proposed_payload: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const DraftPolicyValidationSchema = z.object({
+  valid: z.boolean(),
+  violations: z.array(z.string()),
+  warnings: z.array(z.string()),
+  requires_human_review: z.boolean(),
+  requires_approval: z.boolean(),
+  required_role: z
+    .enum(["support_agent", "support_manager", "ops_lead", "admin"])
+    .nullable(),
+  initial_status: DraftStatusSchema,
+  reasons: z.array(z.string()),
+});
+
+export const ResponseDeliveryAttemptSchema = z.object({
+  id: z.string(),
+  tenant_id: z.string(),
+  case_id: z.string(),
+  draft_id: z.string(),
+  channel: z.string(),
+  adapter_name: z.string(),
+  idempotency_key: z.string(),
+  status: z.enum(["DELIVERY_INITIATED", "DELIVERY_SUCCEEDED", "DELIVERY_FAILED"]),
+  is_simulated: z.boolean(),
+  initiated_by: z.string(),
+  delivered_text: z.string(),
+  request_payload: z.record(z.string(), z.unknown()),
+  response_payload: z.record(z.string(), z.unknown()),
+  external_reference: z.string().nullable(),
+  error_message: z.string().nullable(),
+  created_at: z.string(),
+  completed_at: z.string().nullable(),
+  deduplicated: z.boolean().default(false),
+});
+
+export const ResponseDraftSchema = z.object({
+  id: z.string(),
+  draft_id: z.string(),
+  tenant_id: z.string(),
+  case_id: z.string(),
+  case_reference: z.string(),
+  version: z.number(),
+  status: DraftStatusSchema,
+  channel: z.string(),
+  detected_language: z.string().nullable(),
+  language: z.string(),
+  intent_summary: z.string(),
+  customer_sentiment: CustomerSentimentSchema,
+  response_type: ResponseTypeSchema,
+  original_text: z.string(),
+  response_text: z.string(),
+  approved_text: z.string().nullable(),
+  evidence_references: z.array(EvidenceReferenceSchema),
+  claims: z.array(GroundedClaimSchema),
+  resolution_proposal: ResolutionProposalSchema.nullable(),
+  policy_validation: DraftPolicyValidationSchema,
+  missing_information: z.array(z.string()),
+  safety_escalation: z.boolean(),
+  requires_human_review: z.boolean(),
+  requires_approval: z.boolean(),
+  confidence: z.number(),
+  stale: z.boolean(),
+  stale_reason: z.string().nullable(),
+  approval_id: z.string().nullable(),
+  approval_status: z.string().nullable(),
+  model_metadata: z.record(z.string(), z.unknown()),
+  created_by: z.string(),
+  reviewed_by: z.string().nullable(),
+  reviewed_at: z.string().nullable(),
+  review_comment: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  deliveries: z.array(ResponseDeliveryAttemptSchema),
+});
+
+export type ResponseDraft = z.infer<typeof ResponseDraftSchema>;
+
 const AuthTokenResponseSchema = z.object({
   access_token: z.string(),
   expires_in: z.number(),

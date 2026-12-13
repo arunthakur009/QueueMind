@@ -355,3 +355,187 @@ export interface UserCreateRequest {
   password: string;
   role: UserRole;
 }
+
+export type VerificationType = "order" | "refund" | "installation" | "service_history";
+export type VerificationStatus = "verified" | "contradicted" | "unverified" | "unavailable";
+
+export interface VerificationFindingResponse {
+  status: VerificationStatus;
+  verification_type: VerificationType;
+  case_reference: string;
+  evidence_summary: string;
+  evidence_source: string;
+  evidence_timestamp: string | null;
+  is_mock_source: boolean;
+  source_mode: "mock_adapter" | "internal_case_database" | "unavailable";
+  customer_claim_summary: string | null;
+  company_record_summary: Record<string, unknown> | null;
+  limitations: string[];
+  missing_information: string[];
+}
+
+export type EvidenceProvenance =
+  | "verified_company_record"
+  | "customer_reported"
+  | "unverified_external_claim"
+  | "ai_inference"
+  | "missing_information";
+
+export type ResponseType =
+  | "ACKNOWLEDGEMENT"
+  | "INFORMATION_REQUEST"
+  | "TROUBLESHOOTING_GUIDANCE"
+  | "STATUS_UPDATE"
+  | "APOLOGY_AND_EXPLANATION"
+  | "REFUND_PROPOSAL"
+  | "REPLACEMENT_PROPOSAL"
+  | "REPAIR_PROPOSAL"
+  | "CANCELLATION_PROPOSAL"
+  | "SAFETY_ESCALATION"
+  | "LEGAL_ESCALATION"
+  | "FRAUD_ESCALATION";
+
+export type ResolutionActionType =
+  | "REFUND"
+  | "REPLACEMENT"
+  | "REPAIR"
+  | "ORDER_CANCELLATION"
+  | "TECHNICAL_TROUBLESHOOTING"
+  | "SERVICE_APPOINTMENT"
+  | "ESCALATION"
+  | "REQUEST_ADDITIONAL_INFO";
+
+export type CustomerSentiment =
+  | "CALM"
+  | "CONCERNED"
+  | "FRUSTRATED"
+  | "ANGRY"
+  | "URGENT_DISTRESS";
+
+export type DraftStatus =
+  | "GENERATED"
+  | "NEEDS_REVIEW"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "EDITED"
+  | "READY_FOR_DELIVERY"
+  | "SENT"
+  | "DELIVERY_FAILED"
+  | "SUPERSEDED";
+
+export type DeliveryStatus =
+  | "DELIVERY_INITIATED"
+  | "DELIVERY_SUCCEEDED"
+  | "DELIVERY_FAILED";
+
+export interface EvidenceReferenceItem {
+  ref_id: string;
+  provenance: EvidenceProvenance;
+  source_label: string;
+  summary: string;
+  is_mock_source: boolean;
+  timestamp?: string | null;
+}
+
+export interface GroundedClaim {
+  statement: string;
+  provenance: EvidenceProvenance;
+  evidence_ref_ids: string[];
+  verified: boolean;
+}
+
+export interface ResolutionProposal {
+  proposed_action: ResolutionActionType;
+  reason: string;
+  relevant_evidence: string[];
+  preconditions: string[];
+  customer_intent: string;
+  expected_operator_role: UserRole;
+  requires_approval: boolean;
+  unresolved_uncertainty: string[];
+  proposed_payload: Record<string, unknown>;
+}
+
+export interface DraftPolicyValidationResult {
+  valid: boolean;
+  violations: string[];
+  warnings: string[];
+  requires_human_review: boolean;
+  requires_approval: boolean;
+  required_role: UserRole | null;
+  initial_status: DraftStatus;
+  reasons: string[];
+}
+
+export interface ResponseDeliveryAttemptRead {
+  id: string;
+  tenant_id: string;
+  case_id: string;
+  draft_id: string;
+  channel: Channel;
+  adapter_name: string;
+  idempotency_key: string;
+  status: DeliveryStatus;
+  is_simulated: boolean;
+  initiated_by: string;
+  delivered_text: string;
+  request_payload: Record<string, unknown>;
+  response_payload: Record<string, unknown>;
+  external_reference: string | null;
+  error_message: string | null;
+  created_at: string;
+  completed_at: string | null;
+  deduplicated?: boolean;
+}
+
+export interface ResponseDraftRead {
+  id: string;
+  draft_id: string;
+  tenant_id: string;
+  case_id: string;
+  case_reference: string;
+  version: number;
+  status: DraftStatus;
+  channel: Channel;
+  detected_language: string | null;
+  language: string;
+  intent_summary: string;
+  customer_sentiment: CustomerSentiment;
+  response_type: ResponseType;
+  original_text: string;
+  response_text: string;
+  approved_text: string | null;
+  evidence_references: EvidenceReferenceItem[];
+  claims: GroundedClaim[];
+  resolution_proposal: ResolutionProposal | null;
+  policy_validation: DraftPolicyValidationResult;
+  missing_information: string[];
+  safety_escalation: boolean;
+  requires_human_review: boolean;
+  requires_approval: boolean;
+  confidence: number;
+  stale: boolean;
+  stale_reason: string | null;
+  approval_id: string | null;
+  approval_status: ApprovalStatus | null;
+  model_metadata: Record<string, unknown>;
+  created_by: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_comment: string | null;
+  created_at: string;
+  updated_at: string;
+  deliveries: ResponseDeliveryAttemptRead[];
+}
+
+export interface ResponseDraftEditRequest {
+  response_text: string;
+  language?: string | null;
+  edit_note?: string | null;
+}
+
+export interface ResponseDraftDecisionRequest {
+  decision: "APPROVED" | "REJECTED";
+  comment?: string | null;
+}

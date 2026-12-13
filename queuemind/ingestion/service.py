@@ -764,6 +764,20 @@ def ingest_complaint_message(
         conflicting_intent=post_class.conflicting_intent,
         actor_id="ingestion.intent_guard",
     )
+    if matched_case is not None and relationship != RelationshipType.DUPLICATE:
+        from queuemind.responses.service import supersede_stale_response_drafts
+
+        draft_reason = (
+            "Customer withdrew or changed intent on follow-up message."
+            if (post_class.intent_withdrawn or post_class.conflicting_intent or superseded_ids)
+            else "New customer message received after response draft was created."
+        )
+        supersede_stale_response_drafts(
+            session,
+            case=target_case,
+            reason=draft_reason,
+            actor_id="ingestion.intent_guard",
+        )
     session.commit()
     session.refresh(target_case)
     session.refresh(assessment)

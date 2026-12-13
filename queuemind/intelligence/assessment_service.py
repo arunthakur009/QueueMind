@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 from queuemind.audit import record_audit_event
 from queuemind.db.base import utc_now
 from queuemind.db.models import Case, CaseMessage, RiskAssessment
-from queuemind.enums import ActorType
+from queuemind.enums import ActorType, Priority
 from queuemind.intelligence.classifier import classify_complaint
 from queuemind.intelligence.constants import (
     DEFAULT_THRESHOLDS,
@@ -99,7 +99,7 @@ def assess_case(
             case.latest_customer_request = latest_raw
         if supersede_stale_approvals:
             post_class = classify_complaint([link.message for link in ordered_links])
-            supersede_stale_pending_approvals(
+            superseded_app = supersede_stale_pending_approvals(
                 session,
                 case=case,
                 classification_category=post_class.category,
@@ -107,6 +107,21 @@ def assess_case(
                 conflicting_intent=post_class.conflicting_intent,
                 actor_id="intelligence.assessment_service",
             )
+            if (
+                superseded_app
+                or post_class.intent_withdrawn
+                or post_class.conflicting_intent
+                or result.priority in {Priority.P0_CRITICAL, Priority.P1_HIGH}
+            ):
+                from queuemind.responses.service import supersede_stale_response_drafts
+
+                if superseded_app or post_class.intent_withdrawn or post_class.conflicting_intent:
+                    supersede_stale_response_drafts(
+                        session,
+                        case=case,
+                        reason="Customer intent shifted or conflicted during reassessment.",
+                        actor_id="intelligence.assessment_service",
+                    )
 
     # Check if latest persisted assessment is already identical
     latest_assessment = session.scalar(

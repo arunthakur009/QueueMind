@@ -26,10 +26,14 @@ from queuemind.enums import (
     CaseCategory,
     CaseStatus,
     Channel,
+    CustomerSentiment,
+    DeliveryStatus,
+    DraftStatus,
     ExternalActionStatus,
     InboundEventStatus,
     Priority,
     RelationshipType,
+    ResponseType,
     UserRole,
 )
 
@@ -248,6 +252,9 @@ class Case(Base):
         back_populates="case", cascade="all, delete-orphan"
     )
     audit_logs: Mapped[list["AuditLog"]] = relationship(back_populates="case")
+    response_drafts: Mapped[list["ResponseDraft"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan"
+    )
 
 
 class CaseMessage(Base):
@@ -481,3 +488,160 @@ class InboundWebhookEvent(Base):
     received_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
     processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+
+
+class ResponseDraft(Base):
+    """Persistent, policy-validated, approval-controlled customer response draft."""
+
+    __tablename__ = "response_drafts"
+    __table_args__ = (
+        UniqueConstraint("case_id", "version", name="uq_response_drafts_case_version"),
+        Index(
+            "ix_response_drafts_tenant_case_status",
+            "tenant_id",
+            "case_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[DraftStatus] = mapped_column(
+        _enum_col(DraftStatus),
+        nullable=False,
+        default=DraftStatus.GENERATED,
+        index=True,
+    )
+    channel: Mapped[Channel] = mapped_column(_enum_col(Channel), nullable=False)
+    detected_language: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    language: Mapped[str] = mapped_column(String(32), nullable=False, default="en")
+    intent_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    customer_sentiment: Mapped[CustomerSentiment] = mapped_column(
+        _enum_col(CustomerSentiment),
+        nullable=False,
+        default=CustomerSentiment.CONCERNED,
+    )
+    response_type: Mapped[ResponseType] = mapped_column(
+        _enum_col(ResponseType),
+        nullable=False,
+        index=True,
+    )
+    original_text: Mapped[str] = mapped_column(Text, nullable=False)
+    current_text: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_references: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    claims: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    resolution_proposal: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    policy_validation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    missing_information: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    safety_escalation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    requires_human_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    requires_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    stale_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    based_on_last_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
+    based_on_last_received_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    based_on_latest_request: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("approvals.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    model_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
+    reviewed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    review_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utc_now, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    case: Mapped["Case"] = relationship(back_populates="response_drafts")
+    deliveries: Mapped[list["ResponseDeliveryAttempt"]] = relationship(
+        back_populates="draft",
+        cascade="all, delete-orphan",
+        order_by="ResponseDeliveryAttempt.created_at",
+    )
+
+
+class ResponseDeliveryAttempt(Base):
+    """Idempotent delivery attempt log for approved response drafts."""
+
+    __tablename__ = "response_delivery_attempts"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_response_delivery_tenant_idempotency",
+        ),
+        Index(
+            "ix_response_delivery_draft_created",
+            "draft_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    draft_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("response_drafts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    channel: Mapped[Channel] = mapped_column(_enum_col(Channel), nullable=False)
+    adapter_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[DeliveryStatus] = mapped_column(
+        _enum_col(DeliveryStatus),
+        nullable=False,
+        index=True,
+    )
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    initiated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    delivered_text: Mapped[str] = mapped_column(Text, nullable=False)
+    request_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    response_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    external_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    draft: Mapped["ResponseDraft"] = relationship(back_populates="deliveries")

@@ -416,3 +416,125 @@ def test_postgres_concurrent_multichannel_intake(
     finally:
         engine.dispose()
         get_settings.cache_clear()
+
+
+def test_postgres_concurrent_response_draft_delivery_and_locking(
+    pg_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify PostgreSQL migration e2f3a4b5c6d7, draft locking, and concurrent delivery safety."""
+    from threading import Barrier
+
+    from queuemind.enums import UserRole
+    from queuemind.responses import (
+        DraftConflictError,
+        create_response_draft,
+        decide_response_draft,
+        deliver_response_draft,
+    )
+    from queuemind.schemas.responses import StructuredResponseDraftCreate
+    from queuemind.security.users import create_user
+
+    monkeypatch.setenv("QUEUEMIND_ENV", "development")
+    monkeypatch.setenv("QUEUEMIND_DATABASE_URL", pg_dsn)
+    get_settings.cache_clear()
+
+    repo_root = Path(__file__).resolve().parents[2]
+    alembic_bin = Path(sys.executable).parent / "alembic"
+    env = os.environ.copy()
+    env["QUEUEMIND_DATABASE_URL"] = pg_dsn
+    env["QUEUEMIND_ENV"] = "development"
+    subprocess.run(
+        [str(alembic_bin), "upgrade", "head"],
+        cwd=repo_root,
+        env=env,
+        check=True,
+    )
+
+    engine = create_db_engine(pg_dsn)
+    factory = create_session_factory(engine)
+    try:
+        with factory() as s:
+            seed_database(s)
+            assess_all_cases(s)
+            agent_u = create_user(
+                s,
+                username="pg-draft-agent",
+                display_name="PG Agent",
+                password="Password123!",
+                role=UserRole.SUPPORT_AGENT,
+            )
+            mgr_u = create_user(
+                s,
+                username="pg-draft-mgr",
+                display_name="PG Manager",
+                password="Password123!",
+                role=UserRole.SUPPORT_MANAGER,
+            )
+            draft = create_response_draft(
+                s,
+                tenant_id=DEFAULT_TENANT_ID,
+                case_ref_or_id="CASE-0001",
+                payload=StructuredResponseDraftCreate(
+                    language="en",
+                    intent_summary="Delivery status update for #45891",
+                    response_type="STATUS_UPDATE",
+                    response_text=(
+                        "Thank you for checking on order #45891. "
+                        "A support team member is reviewing delivery status."
+                    ),
+                ),
+                created_by_username=agent_u.username,
+                created_by_user_id=agent_u.id,
+            )
+            decide_response_draft(
+                s,
+                tenant_id=DEFAULT_TENANT_ID,
+                case_ref_or_id="CASE-0001",
+                draft_id=draft.draft_id,
+                decision="APPROVED",
+                comment="PG test approval",
+                actor_username=mgr_u.username,
+                actor_user_id=mgr_u.id,
+                actor_role=mgr_u.role,
+            )
+
+        # Two concurrent workers trying to deliver the SAME draft with DIFFERENT idempotency keys:
+        # Row-level FOR UPDATE guarantees 1 succeeds (SENT) and 1 gets 409 Conflict!
+        barrier = Barrier(2)
+
+        def _race_deliver(worker_idx: int) -> str:
+            with factory() as ws:
+                barrier.wait(timeout=5)
+                try:
+                    res = deliver_response_draft(
+                        ws,
+                        tenant_id=DEFAULT_TENANT_ID,
+                        case_ref_or_id="CASE-0001",
+                        draft_id=draft.draft_id,
+                        actor_username="pg-draft-mgr",
+                        actor_role=UserRole.SUPPORT_MANAGER,
+                        idempotency_key=f"pg-race-del-{worker_idx}",
+                    )
+                    return f"DELIVERED:{res.status.value}"
+                except DraftConflictError:
+                    return "CONFLICT"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            race_results = list(pool.map(_race_deliver, [1, 2]))
+
+        assert sorted(race_results) == ["CONFLICT", "DELIVERED:DELIVERY_SUCCEEDED"]
+
+        with factory() as verify_s:
+            from queuemind.db.models import ResponseDeliveryAttempt
+
+            attempts = verify_s.scalars(
+                select(ResponseDeliveryAttempt).where(
+                    ResponseDeliveryAttempt.draft_id == draft.draft_id
+                )
+            ).all()
+            assert len(attempts) == 1
+            assert attempts[0].is_simulated is True
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()

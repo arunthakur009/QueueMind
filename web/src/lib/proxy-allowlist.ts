@@ -20,6 +20,23 @@ const BACKEND_RULES: readonly RouteRule[] = [
   { methods: new Set(["GET", "POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/approvals$`, "i") },
   { methods: new Set(["GET"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/executions$`, "i") },
   { methods: new Set(["GET"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/audit$`, "i") },
+  {
+    methods: new Set(["GET"]),
+    pattern: new RegExp(
+      `^cases/${CASE_ID_OR_REF_SEGMENT}/verification/(order|refund|installation|service-history)$`,
+      "i",
+    ),
+  },
+  { methods: new Set(["GET", "POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/drafts$`, "i") },
+  { methods: new Set(["POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/drafts/validate$`, "i") },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/drafts/${UUID_SEGMENT}$`, "i") },
+  {
+    methods: new Set(["POST"]),
+    pattern: new RegExp(
+      `^cases/${CASE_ID_OR_REF_SEGMENT}/drafts/${UUID_SEGMENT}/(edit|submit-approval|decision|deliver)$`,
+      "i",
+    ),
+  },
   { methods: new Set(["POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/assess$`, "i") },
   { methods: new Set(["POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/assign$`, "i") },
   { methods: new Set(["POST"]), pattern: new RegExp(`^cases/${CASE_ID_OR_REF_SEGMENT}/status$`, "i") },

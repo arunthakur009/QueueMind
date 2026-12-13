@@ -76,6 +76,21 @@ from queuemind.observability import (
     sanitize_log_text,
     set_correlation_id,
 )
+from queuemind.responses import (
+    DraftConflictError,
+    DraftForbiddenError,
+    DraftNotFoundError,
+    DraftValidationError,
+    create_response_draft,
+    decide_response_draft,
+    deliver_response_draft,
+    edit_response_draft,
+    get_case_draft,
+    list_case_drafts,
+    submit_draft_for_approval,
+    sync_draft_from_linked_approval,
+)
+from queuemind.responses.service import validate_draft_payload_for_case
 from queuemind.schemas.api import (
     ApprovalDecisionRequest,
     ApprovalQueueItem,
@@ -109,6 +124,15 @@ from queuemind.schemas.case import CaseRead
 from queuemind.schemas.complaint import ComplaintMessageRead
 from queuemind.schemas.customer import CustomerRead
 from queuemind.schemas.governance import ApprovalRead
+from queuemind.schemas.responses import (
+    DraftPolicyValidationResult,
+    ResponseDeliveryAttemptRead,
+    ResponseDraftDecisionRequest,
+    ResponseDraftDeliverRequest,
+    ResponseDraftEditRequest,
+    ResponseDraftRead,
+    StructuredResponseDraftCreate,
+)
 from queuemind.schemas.risk import RiskAssessmentRead
 from queuemind.security.dependencies import (
     AuthenticatedPrincipal,
@@ -265,6 +289,8 @@ REQUIRED_SCHEMA_TABLES: frozenset[str] = frozenset(
         "audit_logs",
         "external_action_executions",
         "inbound_webhook_events",
+        "response_drafts",
+        "response_delivery_attempts",
     }
 )
 
@@ -1608,6 +1634,14 @@ def create_app() -> FastAPI:
                 "reviewer_comment": payload.reviewer_comment,
             },
         )
+        session.expire(approval)
+        session.refresh(approval)
+        sync_draft_from_linked_approval(
+            session,
+            approval=approval,
+            actor_username=principal.username,
+            comment=payload.reviewer_comment,
+        )
         session.commit()
         session.expire(approval)
         session.refresh(approval)
@@ -1731,6 +1765,223 @@ def create_app() -> FastAPI:
         session: DbSession,
     ) -> VerificationFindingResponse:
         return _run_case_verification(case_id, principal, session, verify_service_history)
+
+    # ------------------------------------------------------------------
+    # Stage 3: Evidence-grounded response drafts, approvals & delivery
+    # ------------------------------------------------------------------
+    def _raise_draft_error(exc: Exception):
+        if isinstance(exc, DraftNotFoundError):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+        if isinstance(exc, DraftForbiddenError):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+            ) from exc
+        if isinstance(exc, DraftConflictError):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+        if isinstance(exc, DraftValidationError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        raise exc
+
+    @application.get(
+        "/cases/{case_id}/drafts",
+        response_model=list[ResponseDraftRead],
+        tags=["responses"],
+    )
+    def list_case_drafts_endpoint(
+        case_id: str,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> list[ResponseDraftRead]:
+        try:
+            return list_case_drafts(
+                session, tenant_id=principal.tenant_id, case_ref_or_id=case_id
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.get(
+        "/cases/{case_id}/drafts/{draft_id}",
+        response_model=ResponseDraftRead,
+        tags=["responses"],
+    )
+    def get_case_draft_endpoint(
+        case_id: str,
+        draft_id: UUID,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> ResponseDraftRead:
+        try:
+            return get_case_draft(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                draft_id=draft_id,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts/validate",
+        response_model=DraftPolicyValidationResult,
+        tags=["responses"],
+    )
+    def validate_case_draft_endpoint(
+        case_id: str,
+        payload: StructuredResponseDraftCreate,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> DraftPolicyValidationResult:
+        try:
+            return validate_draft_payload_for_case(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                payload=payload,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts",
+        response_model=ResponseDraftRead,
+        status_code=status.HTTP_201_CREATED,
+        tags=["responses"],
+    )
+    def create_case_draft_endpoint(
+        case_id: str,
+        payload: StructuredResponseDraftCreate,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> ResponseDraftRead:
+        try:
+            return create_response_draft(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                payload=payload,
+                created_by_username=principal.username,
+                created_by_user_id=principal.user_id,
+                actor_type=ActorType.HUMAN
+                if payload.created_by == principal.username
+                else ActorType.AGENT,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts/{draft_id}/edit",
+        response_model=ResponseDraftRead,
+        tags=["responses"],
+    )
+    def edit_case_draft_endpoint(
+        case_id: str,
+        draft_id: UUID,
+        payload: ResponseDraftEditRequest,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> ResponseDraftRead:
+        try:
+            return edit_response_draft(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                draft_id=draft_id,
+                response_text=payload.response_text,
+                language=payload.language,
+                edit_note=payload.edit_note,
+                editor_username=principal.username,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts/{draft_id}/submit-approval",
+        response_model=ResponseDraftRead,
+        tags=["responses"],
+    )
+    def submit_case_draft_approval_endpoint(
+        case_id: str,
+        draft_id: UUID,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> ResponseDraftRead:
+        try:
+            return submit_draft_for_approval(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                draft_id=draft_id,
+                actor_username=principal.username,
+                actor_user_id=principal.user_id,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts/{draft_id}/decision",
+        response_model=ResponseDraftRead,
+        tags=["responses"],
+    )
+    def decide_case_draft_endpoint(
+        case_id: str,
+        draft_id: UUID,
+        payload: ResponseDraftDecisionRequest,
+        principal: CurrentPrincipal,
+        session: DbSession,
+    ) -> ResponseDraftRead:
+        try:
+            return decide_response_draft(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                draft_id=draft_id,
+                decision=payload.decision,
+                comment=payload.comment,
+                actor_username=principal.username,
+                actor_user_id=principal.user_id,
+                actor_role=principal.role,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
+
+    @application.post(
+        "/cases/{case_id}/drafts/{draft_id}/deliver",
+        response_model=ResponseDeliveryAttemptRead,
+        tags=["responses"],
+    )
+    def deliver_case_draft_endpoint(
+        case_id: str,
+        draft_id: UUID,
+        principal: CurrentPrincipal,
+        session: DbSession,
+        payload: ResponseDraftDeliverRequest | None = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ) -> ResponseDeliveryAttemptRead:
+        if not idempotency_key or not idempotency_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Idempotency-Key header is required for response draft delivery.",
+            )
+        req = payload or ResponseDraftDeliverRequest()
+        try:
+            return deliver_response_draft(
+                session,
+                tenant_id=principal.tenant_id,
+                case_ref_or_id=case_id,
+                draft_id=draft_id,
+                actor_username=principal.username,
+                actor_role=principal.role,
+                idempotency_key=idempotency_key,
+                timeout_seconds=req.timeout_seconds,
+            )
+        except Exception as exc:
+            _raise_draft_error(exc)
 
     # ------------------------------------------------------------------
     # Stage 2: Multi-channel complaint intake & webhooks
