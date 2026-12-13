@@ -6,6 +6,8 @@ import path from "node:path";
 
 import { defineEvalConfig } from "eve/evals";
 
+import { resolvePythonRuntime } from "../tests/python_env.ts";
+
 interface EvalSetupContext {
   backendProc: ChildProcess;
   dbPath: string;
@@ -46,10 +48,7 @@ async function waitForHealth(apiUrl: string, timeoutMs = 15_000): Promise<void> 
 export default defineEvalConfig({
   timeoutMs: 30_000,
   async setup(): Promise<EvalSetupContext> {
-    const repoRoot = path.resolve(process.cwd(), "..");
-    const venvDir = path.join(repoRoot, ".venv", "bin");
-    const pythonBin = path.join(venvDir, "python");
-    const uvicornBin = path.join(venvDir, "uvicorn");
+    const { repoRoot, pythonBin } = resolvePythonRuntime();
 
     const dbPath = path.join(os.tmpdir(), `queuemind_eve_eval_${Date.now()}.db`);
     const dbUrl = `sqlite:///${dbPath}`;
@@ -87,8 +86,8 @@ export default defineEvalConfig({
     const port = await getFreePort();
     const apiUrl = `http://127.0.0.1:${port}`;
     const backendProc = spawn(
-      uvicornBin,
-      ["queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
+      pythonBin,
+      ["-m", "uvicorn", "queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
       { cwd: repoRoot, env, stdio: "pipe" },
     );
 

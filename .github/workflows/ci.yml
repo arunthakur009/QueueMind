@@ -58,6 +58,9 @@ jobs:
   eve-agent:
     name: Eve Agent Typecheck, Tests & Mock Evals
     runs-on: ubuntu-latest
+    env:
+      EVE_TELEMETRY_DISABLED: "1"
+      QUEUEMIND_PYTHON: ${{ github.workspace }}/.venv/bin/python
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -68,22 +71,22 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: agent/package-lock.json
-      - name: Install backend for eval harness
-        run: pip install -e .
+      - name: Create Python virtual environment and install backend
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e .
       - name: Install agent dependencies
         working-directory: agent
         run: npm ci
       - name: Typecheck & run agent tests
         working-directory: agent
-        env:
-          EVE_TELEMETRY_DISABLED: "1"
         run: |
           npm run typecheck
           npm test
       - name: Build Eve and run deterministic mock evals
         working-directory: agent
         env:
-          EVE_TELEMETRY_DISABLED: "1"
           QUEUEMIND_USE_MOCK_MODEL: "1"
         run: |
           npx eve build --skip-sandbox-prewarm

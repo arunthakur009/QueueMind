@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { afterEach, test } from "node:test";
 import { routeAuth } from "eve/channels/auth";
 import type { SessionAuthContext, SessionContext } from "eve/context";
@@ -20,6 +18,7 @@ import {
 } from "../agent/lib/auth.ts";
 import { callBackend, CaseSchema, resetBackendAuthCache } from "../agent/lib/backend.ts";
 import listCasesTool from "../agent/tools/list_cases.ts";
+import { resolvePythonRuntime } from "./python_env.ts";
 
 const TEST_SECRET = "unit-test-shared-hmac-secret-at-least-32-chars!";
 const ORIGINAL_ENV = { ...process.env };
@@ -127,11 +126,7 @@ test("verifies valid QueueMind Stage 1 JWT and hides raw JWT from attributes", a
 });
 
 test("cross-runtime parity: Node verifier validates token minted by Python tokens.py", () => {
-  const repoRoot = path.resolve(process.cwd(), "..");
-  const pythonBin = path.join(repoRoot, ".venv", "bin", "python");
-  if (!fs.existsSync(pythonBin)) {
-    return;
-  }
+  const { repoRoot, pythonBin } = resolvePythonRuntime();
 
   const pyToken = execFileSync(
     pythonBin,

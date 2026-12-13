@@ -16,6 +16,7 @@ import {
   resetBackendAuthCache,
 } from "../agent/lib/backend.ts";
 import requestApprovalTool from "../agent/tools/request_action_approval.ts";
+import { resolvePythonRuntime } from "./python_env.ts";
 
 const HITL_TEST_SECRET = "hitl-stage6-hmac-secret-at-least-32-chars-ok!";
 const ORIGINAL_ENV = { ...process.env };
@@ -79,9 +80,7 @@ afterEach(() => {
 });
 
 test("HITL lifecycle: proposal -> Eve always() gate -> PENDING -> decision guards -> idempotent execution", async () => {
-  const repoRoot = path.resolve(process.cwd(), "..");
-  const pythonBin = path.join(repoRoot, ".venv", "bin", "python");
-  const uvicornBin = path.join(repoRoot, ".venv", "bin", "uvicorn");
+  const { repoRoot, pythonBin } = resolvePythonRuntime();
 
   tempDb = path.join(os.tmpdir(), `queuemind_hitl_${Date.now()}.db`);
   const env = {
@@ -133,8 +132,8 @@ test("HITL lifecycle: proposal -> Eve always() gate -> PENDING -> decision guard
   const port = await getFreePort();
   const apiUrl = `http://127.0.0.1:${port}`;
   backendProc = spawn(
-    uvicornBin,
-    ["queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
+    pythonBin,
+    ["-m", "uvicorn", "queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
     { cwd: repoRoot, env, stdio: "pipe" },
   );
   await waitForHealth(apiUrl);

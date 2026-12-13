@@ -20,6 +20,7 @@ import {
 import assessCaseTool from "../agent/tools/assess_case.ts";
 import listCasesTool from "../agent/tools/list_cases.ts";
 import requestApprovalTool from "../agent/tools/request_action_approval.ts";
+import { resolvePythonRuntime } from "./python_env.ts";
 
 const E2E_AUTH_SECRET = "e2e-stage2-shared-hmac-secret-at-least-32-chars!";
 const ORIGINAL_ENV = { ...process.env };
@@ -92,12 +93,7 @@ afterEach(() => {
 });
 
 test("end-to-end: Eve channel JWT auth + tool/specialist calls preserve FastAPI RBAC and tenant isolation", async () => {
-  const repoRoot = path.resolve(process.cwd(), "..");
-  const pythonBin = path.join(repoRoot, ".venv", "bin", "python");
-  const uvicornBin = path.join(repoRoot, ".venv", "bin", "uvicorn");
-  if (!fs.existsSync(pythonBin) || !fs.existsSync(uvicornBin)) {
-    return;
-  }
+  const { repoRoot, pythonBin } = resolvePythonRuntime();
 
   tempDbPath = path.join(os.tmpdir(), `queuemind_stage2_e2e_${Date.now()}.db`);
   const dbUrl = `sqlite:///${tempDbPath}`;
@@ -142,8 +138,8 @@ test("end-to-end: Eve channel JWT auth + tool/specialist calls preserve FastAPI 
   const port = await getFreePort();
   const apiUrl = `http://127.0.0.1:${port}`;
   spawnedBackend = spawn(
-    uvicornBin,
-    ["queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
+    pythonBin,
+    ["-m", "uvicorn", "queuemind.api.main:app", "--host", "127.0.0.1", "--port", String(port)],
     { cwd: repoRoot, env: pyEnv, stdio: "pipe" },
   );
   await waitForHealth(apiUrl);
