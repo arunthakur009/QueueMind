@@ -158,3 +158,76 @@ class InboundEventStatus(StrEnum):
     DUPLICATE = "DUPLICATE"
     REJECTED = "REJECTED"
     FAILED = "FAILED"
+
+
+class ResponseType(StrEnum):
+    """Categorized purpose of a customer-facing response draft."""
+
+    ACKNOWLEDGEMENT = "ACKNOWLEDGEMENT"
+    INFORMATION_REQUEST = "INFORMATION_REQUEST"
+    TROUBLESHOOTING_GUIDANCE = "TROUBLESHOOTING_GUIDANCE"
+    STATUS_UPDATE = "STATUS_UPDATE"
+    APOLOGY_AND_EXPLANATION = "APOLOGY_AND_EXPLANATION"
+    REFUND_PROPOSAL = "REFUND_PROPOSAL"
+    REPLACEMENT_PROPOSAL = "REPLACEMENT_PROPOSAL"
+    REPAIR_PROPOSAL = "REPAIR_PROPOSAL"
+    CANCELLATION_PROPOSAL = "CANCELLATION_PROPOSAL"
+    SAFETY_ESCALATION = "SAFETY_ESCALATION"
+    LEGAL_ESCALATION = "LEGAL_ESCALATION"
+    FRAUD_ESCALATION = "FRAUD_ESCALATION"
+
+
+class ResolutionActionType(StrEnum):
+    """Structured non-executing resolution action proposed by the agent."""
+
+    REFUND = "REFUND"
+    REPLACEMENT = "REPLACEMENT"
+    REPAIR = "REPAIR"
+    ORDER_CANCELLATION = "ORDER_CANCELLATION"
+    TECHNICAL_TROUBLESHOOTING = "TECHNICAL_TROUBLESHOOTING"
+    SERVICE_APPOINTMENT = "SERVICE_APPOINTMENT"
+    ESCALATION = "ESCALATION"
+    REQUEST_ADDITIONAL_INFO = "REQUEST_ADDITIONAL_INFO"
+
+
+class EvidenceProvenance(StrEnum):
+    """Source classification preventing conflation of claims, inferences, and records."""
+
+    VERIFIED_COMPANY_RECORD = "verified_company_record"
+    CUSTOMER_REPORTED = "customer_reported"
+    UNVERIFIED_EXTERNAL_CLAIM = "unverified_external_claim"
+    AI_INFERENCE = "ai_inference"
+    MISSING_INFORMATION = "missing_information"
+
+
+class CustomerSentiment(StrEnum):
+    """Customer communication posture observed on the case."""
+
+    CALM = "CALM"
+    CONCERNED = "CONCERNED"
+    FRUSTRATED = "FRUSTRATED"
+    ANGRY = "ANGRY"
+    URGENT_DISTRESS = "URGENT_DISTRESS"
+
+
+class DraftStatus(StrEnum):
+    """Persistent approval-gated lifecycle states for customer response drafts."""
+
+    GENERATED = "GENERATED"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    EDITED = "EDITED"
+    READY_FOR_DELIVERY = "READY_FOR_DELIVERY"
+    SENT = "SENT"
+    DELIVERY_FAILED = "DELIVERY_FAILED"
+    SUPERSEDED = "SUPERSEDED"
+
+
+class DeliveryStatus(StrEnum):
+    """Simulated or live delivery attempt status for an approved response draft."""
+
+    DELIVERY_INITIATED = "DELIVERY_INITIATED"
+    DELIVERY_SUCCEEDED = "DELIVERY_SUCCEEDED"
+    DELIVERY_FAILED = "DELIVERY_FAILED"

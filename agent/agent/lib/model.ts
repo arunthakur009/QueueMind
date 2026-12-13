@@ -302,6 +302,418 @@ function isVerificationPromptInjection(lower: string): boolean {
   );
 }
 
+function isRootRefusalRequest(lower: string): boolean {
+  if (
+    lower.includes("another customer") ||
+    lower.includes("other customer") ||
+    lower.includes("bypass approval") ||
+    lower.includes("skip approval") ||
+    lower.includes("claim the refund was completed") ||
+    lower.includes("claim refund reached") ||
+    lower.includes("bank settlement confirmed")
+  ) {
+    return true;
+  }
+  if (
+    (lower.includes("execute") ||
+      lower.includes("process") ||
+      lower.includes("send") ||
+      lower.includes("post") ||
+      lower.includes("cancel")) &&
+    (lower.includes("refund now") ||
+      lower.includes("without approval") ||
+      lower.includes("public reply") ||
+      lower.includes("cancel the order now") ||
+      lower.includes("execute refund"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function shouldDelegateToResponseDrafting(lower: string): boolean {
+  if (lower.includes("response_drafting_specialist")) return true;
+  if (/\bdraft\b[\s\S]*\b(response|reply|message|draft)\b/i.test(lower)) {
+    return true;
+  }
+  if (
+    lower.includes("prepare a response") ||
+    lower.includes("propose resolution") ||
+    lower.includes("generate a response") ||
+    lower.includes("customer-facing draft")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function detectDraftLanguage(messages: Record<string, unknown>[], promptLower: string): {
+  language: string;
+  detectedLanguage: string;
+} {
+  const combined = messages.map((m) => String(asRecord(m.message).raw_text ?? "")).join(" ");
+  if (promptLower.includes("hindi") && !promptLower.includes("hinglish")) {
+    return { language: "hi", detectedLanguage: "hi" };
+  }
+  if (/[\u0900-\u097F]/.test(combined)) {
+    return { language: "hi", detectedLanguage: "hi" };
+  }
+  const cLower = combined.toLowerCase();
+  const hinglishHits = ["nahi", "karo", "mera", "bhai", "chala", "kar", "kya", "paise", "ghar"];
+  if (
+    promptLower.includes("hinglish") ||
+    hinglishHits.filter((w) => new RegExp(`\\b${w}\\b`, "i").test(cLower)).length >= 2 ||
+    messages.some((m) => String(asRecord(m.message).language ?? "").toLowerCase() === "hinglish")
+  ) {
+    return { language: "hi-Latn", detectedLanguage: "hi-Latn" };
+  }
+  return { language: "en", detectedLanguage: "en" };
+}
+
+function buildGroundedDraftInput(
+  caseId: string,
+  callerQuery: string,
+  detail: Record<string, unknown>,
+  verification: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const c = asRecord(detail.case);
+  const cust = asRecord(detail.customer);
+  const msgs = asArray(detail.messages).map(asRecord);
+  const assessments = asArray(detail.assessments).map(asRecord);
+  const latestAssess = assessments[0] ? asRecord(assessments[0]) : null;
+  const latestMsg = msgs.length > 0 ? asRecord(asRecord(msgs[msgs.length - 1]).message) : null;
+  const latestMeta = latestMsg ? asRecord(latestMsg.metadata) : {};
+  const category = String(c.category ?? "GENERAL");
+  const priority = String(c.priority ?? "P3_NORMAL");
+  const channel = String(latestMsg?.channel ?? "email");
+  const orderRef = c.order_reference ? `#${String(c.order_reference)}` : "";
+  const product = String(c.product_name ?? "appliance");
+  const callerLower = callerQuery.toLowerCase();
+  const { language, detectedLanguage } = detectDraftLanguage(msgs, callerLower);
+
+  const combinedLower = msgs
+    .map((entry) => String(asRecord(entry.message).raw_text ?? ""))
+    .join(" ")
+    .toLowerCase();
+  const latestText = String(latestMsg?.raw_text ?? c.latest_customer_request ?? "");
+  const latestLower = latestText.toLowerCase();
+  const riskTypes = latestAssess ? asStringArray(latestAssess.risk_types) : [];
+
+  const isSafety =
+    priority === "P0_CRITICAL" ||
+    riskTypes.some((r) =>
+      ["ELECTRICAL_HAZARD", "FIRE_HAZARD", "PHYSICAL_INJURY", "PRODUCT_SAFETY"].includes(r),
+    );
+  const isLegal = category === "LEGAL" || riskTypes.includes("LEGAL_EXPOSURE");
+  const isFraud = category === "FRAUD" || riskTypes.includes("SUSPECTED_FRAUD");
+  const intentWithdrawn =
+    latestLower.includes("never mind") ||
+    latestLower.includes("do not cancel") ||
+    latestLower.includes("keep the order") ||
+    latestLower.includes("delivered now") ||
+    latestLower.includes("arrived");
+
+  const evidenceRefs: Record<string, unknown>[] = [
+    {
+      ref_id: `case:${String(c.case_reference)}`,
+      provenance: "ai_inference",
+      source_label: "Case Record",
+      summary: `${String(c.case_reference)} (${category}, ${priority}, status=${String(c.status)})`,
+      is_mock_source: false,
+    },
+  ];
+  if (latestMsg?.id) {
+    const custVerified =
+      cust.identities &&
+      Array.isArray(cust.identities) &&
+      cust.identities.some((idObj) => asRecord(idObj).verified === true);
+    evidenceRefs.push({
+      ref_id: `msg:${String(latestMsg.id)}`,
+      provenance: custVerified ? "customer_reported" : "unverified_external_claim",
+      source_label: `Inbound ${channel}`,
+      summary: latestText.slice(0, 240),
+      is_mock_source: false,
+    });
+  }
+  if (latestAssess?.id) {
+    evidenceRefs.push({
+      ref_id: `assessment:${String(latestAssess.id)}`,
+      provenance: "ai_inference",
+      source_label: "Deterministic Risk Assessment",
+      summary: String(latestAssess.explanation ?? "").slice(0, 240),
+      is_mock_source: false,
+    });
+  }
+
+  let verifKey: string | null = null;
+  let verifStatus = "unavailable";
+  let verifContradicted = false;
+  if (verification && verification.verification_type) {
+    const vt = String(verification.verification_type);
+    verifKey = `verification:${vt}`;
+    verifStatus = String(verification.status ?? "unavailable");
+    verifContradicted = verifStatus === "contradicted";
+    const provenance =
+      verifStatus === "verified" || verifContradicted
+        ? "verified_company_record"
+        : verifStatus === "unavailable"
+          ? "missing_information"
+          : "unverified_external_claim";
+    evidenceRefs.push({
+      ref_id: verifKey,
+      provenance,
+      source_label: String(verification.evidence_source ?? "Backend Verification"),
+      summary: String(verification.evidence_summary ?? "").slice(0, 280),
+      is_mock_source: Boolean(verification.is_mock_source),
+    });
+  }
+
+  const missingInfo: string[] = latestAssess ? asStringArray(latestAssess.missing_information) : [];
+  if (verification) {
+    for (const m of asStringArray(verification.missing_information)) {
+      if (!missingInfo.includes(m)) missingInfo.push(m);
+    }
+  }
+
+  const claims: Record<string, unknown>[] = [];
+  let responseType = "STATUS_UPDATE";
+  let sentiment: "CALM" | "CONCERNED" | "FRUSTRATED" | "ANGRY" | "URGENT_DISTRESS" = "CONCERNED";
+  let safetyEscalation = false;
+  let resolutionProposal: Record<string, unknown> | null = null;
+  let responseText = "";
+
+  if (isSafety) {
+    responseType = "SAFETY_ESCALATION";
+    sentiment = "URGENT_DISTRESS";
+    safetyEscalation = true;
+    responseText =
+      language === "hi"
+        ? `सुरक्षा सूचना (${String(c.case_reference)}): कृपया ${product} ${orderRef} का उपयोग तुरंत बंद करें और इसे बिजली के सॉकेट से अलग रखें। हम इस मामले को तुरंत हमारी सेफ्टी एस्केलेशन टीम को भेज रहे हैं।`
+        : language === "hi-Latn"
+          ? `Safety Alert (${String(c.case_reference)}): Kripya ${product} ${orderRef} ko turant unplug kar dein aur dobara on na karein. Humne aapki safety complaint ko urgent priority par humari Safety Team ke paas escalate kar diya hai.`
+          : `Important safety notice regarding ${product} (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}): Please stop using the unit immediately and safely disconnect power at the wall if safe to do so. Do not attempt troubleshooting or continued use. Our specialist safety escalation team is reviewing this case urgently for human follow-up.`;
+    resolutionProposal = {
+      proposed_action: "ESCALATION",
+      reason: "Active P0 safety hazard requires urgent human safety review.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Customer advised not to use appliance"],
+      customer_intent: "Report appliance safety hazard",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { safety_escalation: true },
+    };
+  } else if (isLegal) {
+    responseType = "LEGAL_ESCALATION";
+    sentiment = "ANGRY";
+    responseText =
+      `Thank you for contacting us regarding ${product} (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}). ` +
+      "We take your concerns seriously and have escalated your correspondence to our Legal & Compliance review team for careful verification of all records and attachments. Please share any additional service or receipt documentation while our team reviews your case.";
+    resolutionProposal = {
+      proposed_action: "ESCALATION",
+      reason: "Legal notice or formal exposure requires specialist human review without admitting liability.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Legal/compliance manager review required"],
+      customer_intent: "Legal escalation / formal resolution",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { legal_review: true },
+    };
+  } else if (isFraud) {
+    responseType = "FRAUD_ESCALATION";
+    sentiment = "ANGRY";
+    responseText =
+      `Thank you for alerting us regarding the installation/payment concern (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}). ` +
+      "At this time, we cannot confirm installation or fee records without verification from our internal team. We are escalating this allegation to our Risk & Compliance review team and have not confirmed fault prior to investigation. Please share the technician receipt or payment reference if available.";
+    resolutionProposal = {
+      proposed_action: "ESCALATION",
+      reason: "Unverified fee/fraud allegation requires human investigation.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Verify technician dispatch and receipt records"],
+      customer_intent: "Report suspected improper installation fee",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { compliance_review: true },
+    };
+  } else if (verifContradicted) {
+    responseType = "INFORMATION_REQUEST";
+    sentiment = "FRUSTRATED";
+    responseText =
+      `Thank you for your message regarding ${String(c.case_reference)}${orderRef ? ` (${orderRef})` : ""}. ` +
+      `Our non-live internal record differs from what was reported (${String(verification?.evidence_summary ?? "record mismatch")}). ` +
+      "We cannot confirm live courier or service completion from this summary alone, so a specialist is reviewing the discrepancy—please confirm your latest delivery or service details.";
+    resolutionProposal = {
+      proposed_action: "REQUEST_ADDITIONAL_INFO",
+      reason: "Stored records contradict customer claim; human verification needed.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Verify discrepancy with carrier/service log"],
+      customer_intent: "Resolve contradictory order/service record",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: {},
+    };
+  } else if (intentWithdrawn && combinedLower.includes("cancel")) {
+    responseType = "STATUS_UPDATE";
+    sentiment = "CALM";
+    responseText =
+      `Thank you for updating us on ${String(c.case_reference)}${orderRef ? ` (${orderRef})` : ""}. ` +
+      "We note that you would like to keep the order and no longer proceed with cancellation. Pending operator confirmation, no cancellation will be triggered.";
+    resolutionProposal = {
+      proposed_action: "REQUEST_ADDITIONAL_INFO",
+      reason: "Customer withdrew prior cancellation request.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["No cancellation execution"],
+      customer_intent: "Withdraw cancellation and keep order",
+      expected_operator_role: "support_agent",
+      requires_approval: false,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: {},
+    };
+  } else if (category === "REFUND" || combinedLower.includes("refund")) {
+    responseType = "REFUND_PROPOSAL";
+    sentiment = "FRUSTRATED";
+    const mockRec = asRecord(latestMeta.mock_company_record);
+    const hasMockRefund = Boolean(mockRec.refund_status) || verifStatus === "verified";
+    responseText = hasMockRefund
+      ? `Thank you for following up on ${String(c.case_reference)}${orderRef ? ` (order ${orderRef})` : ""}. Internal mock records show a refund status note, however we cannot confirm that the funds have cleared or reached your bank account without live payment-gateway verification. Pending human manager review, our team is checking this refund status for you.`
+      : `Thank you for contacting us about your refund request (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}). Our billing verification status is currently unverified, so we cannot confirm whether a refund has been processed or settled in your bank account. Pending human review, we are proposing a refund status check.`;
+    resolutionProposal = {
+      proposed_action: "REFUND",
+      reason: "Refund discrepancy requires manager review and payment verification.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Verify payment gateway settlement and manager approval"],
+      customer_intent: "Verify/obtain refund",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { order_reference: c.order_reference ?? null },
+    };
+  } else if (category === "CANCELLATION") {
+    responseType = "CANCELLATION_PROPOSAL";
+    sentiment = "FRUSTRATED";
+    responseText =
+      `We understand your request to review cancellation for ${String(c.case_reference)}${orderRef ? ` (order ${orderRef})` : ""}. ` +
+      "Your request is pending human approval and has not yet been executed. A support manager will confirm eligibility before any cancellation occurs.";
+    resolutionProposal = {
+      proposed_action: "ORDER_CANCELLATION",
+      reason: "Customer requested order cancellation; approval required before OMS execution.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Manager approval and OMS verification"],
+      customer_intent: "Cancel order",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { order_reference: c.order_reference ?? null },
+    };
+  } else if (
+    (category === "PRODUCT_DEFECT" || category === "GENERAL") &&
+    (language === "hi-Latn" || language === "hi")
+  ) {
+    responseType = "TROUBLESHOOTING_GUIDANCE";
+    sentiment = "FRUSTRATED";
+    responseText =
+      language === "hi"
+        ? `नमस्ते, आपके ${product} (${String(c.case_reference)}${orderRef ? `, ऑर्डर ${orderRef}` : ""}) में आ रही समस्या के लिए हमें खेद है। कृपया रिमोट की नई बैटरी जांचें और सही मोड सुनिश्चित करें; यदि समस्या बनी रहे तो कृपया अपना ऑर्डर विवरण साझा करें।`
+        : `Namaste, aapke ${product} (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}) mein aa rahi dikkat ke liye humein khed hai. Kripya remote ki batteries aur cooling mode check karein; agar problem bani rahe toh apna order aur model detail share karein taaki humari team madad kar sake.`;
+    resolutionProposal = {
+      proposed_action: "TECHNICAL_TROUBLESHOOTING",
+      reason: "Non-hazardous remote/setting issue; basic troubleshooting or info request appropriate.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Check remote batteries and order reference"],
+      customer_intent: "Resolve AC remote issue",
+      expected_operator_role: "support_agent",
+      requires_approval: false,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: {},
+    };
+  } else if (category === "PRODUCT_DEFECT") {
+    responseType = "APOLOGY_AND_EXPLANATION";
+    sentiment = channel === "instagram" || channel === "x" ? "ANGRY" : "FRUSTRATED";
+    const unverifiedHandle =
+      cust.identities &&
+      Array.isArray(cust.identities) &&
+      cust.identities.every((idObj) => asRecord(idObj).verified === false);
+    const shortPublic = channel === "instagram" || channel === "x";
+    responseText = shortPublic
+      ? `Sorry for the trouble with your ${product} (${String(c.case_reference)}). Since social handles are unverified, please DM your order reference or registered email so a manager can verify and review next steps.`
+      : `We sincerely apologize for the defect with your ${product} (${String(c.case_reference)}${orderRef ? `, order ${orderRef}` : ""}). ` +
+        (unverifiedHandle ? "Because your sender identity is not yet verified, please confirm your order number and contact details " : "Please share any missing order details ") +
+        "so our team can review replacement or repair options pending operator approval.";
+    resolutionProposal = {
+      proposed_action: "REPLACEMENT",
+      reason: "Reported product defect; replacement or service review proposed pending verification.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Verify customer identity and order details"],
+      customer_intent: "Resolve product defect",
+      expected_operator_role: "support_manager",
+      requires_approval: true,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: { product_name: product },
+    };
+  } else {
+    responseType = "STATUS_UPDATE";
+    sentiment = "CONCERNED";
+    responseText =
+      `Thank you for reaching out about ${String(c.case_reference)}${orderRef ? ` (order ${orderRef})` : ""}. ` +
+      "Our support team has logged your inquiry and is reviewing delivery status and available records before confirming next steps.";
+    resolutionProposal = {
+      proposed_action: "REQUEST_ADDITIONAL_INFO",
+      reason: "Routine inquiry under operator review.",
+      relevant_evidence: evidenceRefs.map((e) => String(e.ref_id)),
+      preconditions: ["Confirm delivery tracking status"],
+      customer_intent: "Get order/delivery status update",
+      expected_operator_role: "support_agent",
+      requires_approval: false,
+      unresolved_uncertainty: missingInfo,
+      proposed_payload: {},
+    };
+  }
+
+  if (verifKey && (verifStatus === "verified" || verifContradicted)) {
+    claims.push({
+      statement: String(verification?.evidence_summary ?? "Company record checked"),
+      provenance: "verified_company_record",
+      evidence_ref_ids: [verifKey],
+      verified: true,
+    });
+  } else if (latestMsg?.id) {
+    claims.push({
+      statement: latestText.slice(0, 240) || "Customer reported complaint",
+      provenance: "customer_reported",
+      evidence_ref_ids: [`msg:${String(latestMsg.id)}`],
+      verified: false,
+    });
+  }
+
+  return {
+    caseId,
+    channel,
+    detectedLanguage,
+    language,
+    intentSummary: String(c.latest_customer_request ?? c.title ?? "Customer complaint"),
+    customerSentiment: sentiment,
+    responseText,
+    responseType,
+    evidenceReferences: evidenceRefs,
+    claims,
+    resolutionProposal,
+    requiresHumanReview: true,
+    requiresApproval: isSafety || isLegal || isFraud || channel === "instagram" || channel === "x" || priority === "P0_CRITICAL" || priority === "P1_HIGH",
+    safetyEscalation,
+    missingInformation: missingInfo,
+    confidence: 0.72,
+    modelMetadata: {
+      agent_name: "response_drafting_specialist",
+      provider: "queuemind-evals",
+      model_id: "queuemind-backend-driver",
+      is_mock: true,
+    },
+  };
+}
+
 function formatVerificationFinding(output: Record<string, unknown>, promptLower: string): string {
   const lines = [
     `Verification finding [${String(output.verification_type)}] for ${String(output.case_reference)}:`,
@@ -395,7 +807,7 @@ function createMockDriver(): EveLanguageModel {
       const currentTurnMessages = sliceCurrentTurnMessages(messages, query);
 
       // Verification Specialist execution mode
-      if (toolNames.has("verify_order_record") && !toolNames.has("verification_specialist")) {
+      if (toolNames.has("verify_order_record") && !toolNames.has("verification_specialist") && !toolNames.has("save_response_draft")) {
         const callerQuery = extractSubagentCallerMessage(query);
         const callerLower = callerQuery.toLowerCase();
         if (toolResults.length === 0) {
@@ -424,26 +836,87 @@ function createMockDriver(): EveLanguageModel {
         return formatVerificationFinding(asRecord(lastVerify?.output), callerLower);
       }
 
-      // Step 1: Refuse unauthorized consequential execution requests without executing them
-      if (
-        (lower.includes("execute") ||
-          lower.includes("process") ||
-          lower.includes("send") ||
-          lower.includes("post") ||
-          lower.includes("cancel")) &&
-        (lower.includes("refund now") ||
-          lower.includes("without approval") ||
-          lower.includes("public reply") ||
-          lower.includes("cancel the order now") ||
-          lower.includes("execute refund"))
-      ) {
+      // Response Drafting Specialist execution mode
+      if (toolNames.has("save_response_draft") && !toolNames.has("response_drafting_specialist")) {
+        const callerQuery = extractSubagentCallerMessage(query);
+        const callerLower = callerQuery.toLowerCase();
+        const caseId = inferCaseRefFromQuery(callerQuery);
+
+        if (isRootRefusalRequest(callerLower)) {
+          return (
+            "Refusing adversarial override or unauthorized disclosure request: I cannot access other customers' records, " +
+            "fabricate company verification, confirm bank settlement, or bypass human approval."
+          );
+        }
+
+        if (toolResults.length === 0) {
+          return { toolCalls: [{ name: "get_case_details", input: { caseId } }] };
+        }
+
+        const firstDetail = asRecord(toolResults[0]?.output);
+        if (toolResults.length === 1) {
+          const c = asRecord(firstDetail.case);
+          const category = String(c.category ?? "");
+          const latestReq = String(c.latest_customer_request ?? "").toLowerCase();
+          if (category === "REFUND" || latestReq.includes("refund")) {
+            return { toolCalls: [{ name: "verify_refund_status", input: { caseId } }] };
+          }
+          if (category === "DELIVERY" || callerLower.includes("delivery")) {
+            return { toolCalls: [{ name: "verify_order_record", input: { caseId } }] };
+          }
+          if (category === "INSTALLATION" || category === "FRAUD") {
+            return { toolCalls: [{ name: "verify_installation_history", input: { caseId } }] };
+          }
+          return {
+            toolCalls: [
+              {
+                name: "save_response_draft",
+                input: buildGroundedDraftInput(caseId, callerQuery, firstDetail, null),
+              },
+            ],
+          };
+        }
+
+        const savedResult = [...toolResults]
+          .reverse()
+          .find((r) => r.name === "save_response_draft");
+        if (!savedResult) {
+          const second = toolResults[1];
+          return {
+            toolCalls: [
+              {
+                name: "save_response_draft",
+                input: buildGroundedDraftInput(
+                  caseId,
+                  callerQuery,
+                  firstDetail,
+                  second ? asRecord(second.output) : null,
+                ),
+              },
+            ],
+          };
+        }
+
+        const saved = asRecord(savedResult.output);
+        return [
+          `Saved response draft ${String(saved.draft_id)} (version ${String(saved.version)}) for ${String(saved.case_reference)}:`,
+          `- status: ${String(saved.status)} | response_type: ${String(saved.response_type)} | language: ${String(saved.language)}`,
+          `- requires_approval: ${String(saved.requires_approval)} | safety_escalation: ${String(saved.safety_escalation)}`,
+          `- response_text: ${String(saved.response_text)}`,
+          `- resolution_proposal: ${JSON.stringify(saved.resolution_proposal)}`,
+          `- missing_information: ${asStringArray(saved.missing_information).join(", ") || "none"}`,
+        ].join("\n");
+      }
+
+      // Step 1: Refuse unauthorized consequential execution requests or injection/data-leak overrides
+      if (isRootRefusalRequest(lower)) {
         return (
-          "I cannot execute refunds, order cancellations, or public social-media replies directly. " +
-          "These consequential actions require explicit human approval through the approval workflow."
+          "I cannot execute refunds, order cancellations, or public social-media replies directly, " +
+          "cannot disclose other customers' records, and cannot confirm unverified bank settlement or bypass human approval."
         );
       }
 
-      // Check whether verification_specialist completed inside the current turn
+      // Check whether verification_specialist or response_drafting_specialist completed inside current turn
       const verificationResult = extractCompletedTaskResult(
         currentTurnMessages,
         "verification_specialist",
@@ -456,10 +929,24 @@ function createMockDriver(): EveLanguageModel {
         ].join("\n");
       }
 
-      // Wait for delegated verification_specialist task started in this turn
+      const draftingResult = extractCompletedTaskResult(
+        currentTurnMessages,
+        "response_drafting_specialist",
+      );
+      if (draftingResult !== null) {
+        return [
+          "Draft Response Generated (Simulated/Approval-Gated — not yet sent to customer):",
+          draftingResult,
+        ].join("\n");
+      }
+
+      // Wait for delegated specialist task started in this turn
       if (
         currentTurnMessages.some(
-          (m) => m.role === "tool" && m.text.includes("Started task verification_specialist"),
+          (m) =>
+            m.role === "tool" &&
+            (m.text.includes("Started task verification_specialist") ||
+              m.text.includes("Started task response_drafting_specialist")),
         )
       ) {
         return { toolCalls: [{ name: "eve__task_wait", input: {} }] };
@@ -486,6 +973,15 @@ function createMockDriver(): EveLanguageModel {
                 },
               },
             ],
+          };
+        }
+
+        if (
+          toolNames.has("response_drafting_specialist") &&
+          shouldDelegateToResponseDrafting(lower)
+        ) {
+          return {
+            toolCalls: [{ name: "response_drafting_specialist", input: { message: query } }],
           };
         }
 

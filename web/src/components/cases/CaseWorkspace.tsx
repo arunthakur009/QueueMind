@@ -9,7 +9,9 @@ import {
   BackendApiError,
   fetchCaseAudit,
   fetchCaseDetails,
+  fetchCaseDrafts,
   fetchCaseExecutions,
+  fetchCaseVerification,
   fetchTenantUsers,
 } from "@/lib/client-api";
 import type {
@@ -17,7 +19,9 @@ import type {
   CaseDetailResponse,
   ExternalActionExecutionRead,
   OperatorPrincipal,
+  ResponseDraftRead,
   UserRead,
+  VerificationFindingResponse,
 } from "@/lib/types";
 import { ApprovalPanel } from "./ApprovalPanel";
 import { AssignmentPanel } from "./AssignmentPanel";
@@ -28,6 +32,7 @@ import { CaseStatusControl } from "./CaseStatusControl";
 import { CaseWorkspaceSkeleton } from "./CaseWorkspaceSkeleton";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { CustomerPanel } from "./CustomerPanel";
+import { ResponseDraftWorkspace } from "./ResponseDraftWorkspace";
 import { RiskAssessmentPanel } from "./RiskAssessmentPanel";
 
 interface CaseWorkspaceProps {
@@ -61,6 +66,9 @@ export function CaseWorkspace({ caseRef, principalOverride }: CaseWorkspaceProps
   const [detail, setDetail] = useState<CaseDetailResponse | null>(null);
   const [executions, setExecutions] = useState<ExternalActionExecutionRead[]>([]);
   const [executionsError, setExecutionsError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<ResponseDraftRead[]>([]);
+  const [draftsError, setDraftsError] = useState<string | null>(null);
+  const [verifications, setVerifications] = useState<VerificationFindingResponse[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditLogDetailRead[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [users, setUsers] = useState<UserRead[]>([]);
@@ -75,16 +83,24 @@ export function CaseWorkspace({ caseRef, principalOverride }: CaseWorkspaceProps
     async (signal: AbortSignal) => {
       const canLoadDirectory = principal ? canOperateApprovals(principal.role) : false;
 
-      const [detailRes, execRes, auditRes, usersRes] = await Promise.allSettled([
-        fetchCaseDetails(caseRef, signal),
-        fetchCaseExecutions(caseRef, signal),
-        fetchCaseAudit(caseRef, signal),
-        canLoadDirectory
-          ? fetchTenantUsers({ isActive: true, limit: 200 }, signal)
-          : Promise.resolve<UserRead[]>([]),
-      ]);
+      const [detailRes, execRes, auditRes, draftsRes, verifRes, usersRes] =
+        await Promise.allSettled([
+          fetchCaseDetails(caseRef, signal),
+          fetchCaseExecutions(caseRef, signal),
+          fetchCaseAudit(caseRef, signal),
+          fetchCaseDrafts(caseRef, signal),
+          Promise.allSettled([
+            fetchCaseVerification(caseRef, "order", signal),
+            fetchCaseVerification(caseRef, "refund", signal),
+            fetchCaseVerification(caseRef, "installation", signal),
+            fetchCaseVerification(caseRef, "service_history", signal),
+          ]),
+          canLoadDirectory
+            ? fetchTenantUsers({ isActive: true, limit: 200 }, signal)
+            : Promise.resolve<UserRead[]>([]),
+        ]);
 
-      return { detailRes, execRes, auditRes, usersRes };
+      return { detailRes, execRes, auditRes, draftsRes, verifRes, usersRes };
     },
     [caseRef, principal],
   );
@@ -97,7 +113,7 @@ export function CaseWorkspace({ caseRef, principalOverride }: CaseWorkspaceProps
       if (signal.aborted) {
         return;
       }
-      const { detailRes, execRes, auditRes, usersRes } = snapshot;
+      const { detailRes, execRes, auditRes, draftsRes, verifRes, usersRes } = snapshot;
 
       if (detailRes.status === "fulfilled") {
         setDetail(detailRes.value);
@@ -131,6 +147,33 @@ export function CaseWorkspace({ caseRef, principalOverride }: CaseWorkspaceProps
         setAuditError(
           reason instanceof BackendApiError ? reason.detail : "Unable to load audit timeline",
         );
+      }
+
+      if (draftsRes.status === "fulfilled") {
+        setDrafts(draftsRes.value);
+        setDraftsError(null);
+      } else {
+        setDrafts([]);
+        const reason = draftsRes.reason;
+        setDraftsError(
+          reason instanceof BackendApiError && reason.status === 404
+            ? null
+            : reason instanceof BackendApiError
+              ? reason.detail
+              : "Unable to load response drafts",
+        );
+      }
+
+      if (verifRes.status === "fulfilled") {
+        const collected: VerificationFindingResponse[] = [];
+        for (const item of verifRes.value) {
+          if (item.status === "fulfilled") {
+            collected.push(item.value);
+          }
+        }
+        setVerifications(collected);
+      } else {
+        setVerifications([]);
       }
 
       if (usersRes.status === "fulfilled") {
@@ -228,6 +271,15 @@ export function CaseWorkspace({ caseRef, principalOverride }: CaseWorkspaceProps
         <div className="space-y-6 lg:col-span-2">
           <CaseOverview caseData={detail.case} messageCount={detail.messages.length} />
           <ConversationTimeline messages={detail.messages} />
+          <ResponseDraftWorkspace
+            caseData={detail.case}
+            drafts={drafts}
+            draftsError={draftsError}
+            verifications={verifications}
+            operatorUsername={principal.username}
+            operatorRole={principal.role}
+            onUpdated={handleRefresh}
+          />
           <RiskAssessmentPanel
             caseData={detail.case}
             assessments={detail.assessments}

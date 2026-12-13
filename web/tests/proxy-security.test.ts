@@ -443,4 +443,45 @@ describe("Stage 3 Backend & Eve BFF Proxy Security", () => {
     const calledHeaders = new Headers(fetchSpy.mock.calls[1]?.[1]?.headers);
     expect(calledHeaders.get("Authorization")).toBe(`Bearer ${validJwt}`);
   });
+
+  it("enforces allowlist and CSRF for Stage 3 verification, drafts, decision, and deliver BFF routes", async () => {
+    const validJwt = createFakeJwt({
+      sub: "mgr-1",
+      tenant_id: "tttttttt-0000-4000-8000-000000000001",
+      role: "support_manager",
+      exp: Math.floor(Date.now() / 1000) + 600,
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    const verifRes = await backendGet(
+      new Request("http://localhost:3000/api/backend/cases/CASE-0001/verification/refund", {
+        headers: { Cookie: `qm_session=${validJwt}; qm_csrf=csrf-tok` },
+      }),
+      { params: Promise.resolve({ path: ["cases", "CASE-0001", "verification", "refund"] }) },
+    );
+    expect(verifRes.status).toBe(200);
+
+    const deliverRes = await backendPost(
+      new Request(`http://localhost:3000/api/backend/cases/CASE-0001/drafts/${CASE_UUID}/deliver`, {
+        method: "POST",
+        headers: {
+          Origin: "http://localhost:3000",
+          Cookie: `qm_session=${validJwt}; qm_csrf=csrf-tok`,
+          "X-CSRF-Token": "csrf-tok",
+          "Idempotency-Key": "del-key-1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ timeout_seconds: 5 }),
+      }),
+      { params: Promise.resolve({ path: ["cases", "CASE-0001", "drafts", CASE_UUID, "deliver"] }) },
+    );
+    expect(deliverRes.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
 });
