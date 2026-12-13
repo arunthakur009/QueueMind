@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  formatChannelLabel,
   formatEnumLabel,
   formatTimestamp,
   getPriorityMeta,
@@ -91,6 +92,7 @@ export function QueueTable({
             <tr>
               <th className="px-4 py-3">Case Ref</th>
               <th className="px-4 py-3">Priority</th>
+              <th className="px-4 py-3">Channel</th>
               <th className="px-4 py-3">Customer</th>
               <th className="px-4 py-3">Subject</th>
               <th className="px-4 py-3">Category</th>
@@ -103,12 +105,25 @@ export function QueueTable({
           </thead>
           <tbody className="divide-y divide-slate-200 bg-white">
             {items.map((item) => {
-              const { case: c, customer_name, message_count, latest_assessment } = item;
+              const {
+                case: c,
+                customer_name,
+                message_count,
+                latest_assessment,
+                channels = [],
+                latest_channel,
+                conversation_ref,
+                customer_identity_verified,
+                has_attachments,
+                attachment_count = 0,
+              } = item;
               const priorityMeta = getPriorityMeta(c.priority);
               const riskTypes = latest_assessment?.risk_types ?? [];
               const hasSafetyRisk =
                 c.priority === "P0_CRITICAL" ||
                 riskTypes.some((risk) => SAFETY_RISK_TYPES.has(risk));
+              const displayChannels =
+                channels.length > 0 ? channels : latest_channel ? [latest_channel] : [];
 
               return (
                 <tr
@@ -139,10 +154,54 @@ export function QueueTable({
                     </span>
                   </td>
 
+                  <td className="px-4 py-3 text-xs" data-testid={`queue-channels-${c.case_reference}`}>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {displayChannels.length > 0 ? (
+                        displayChannels.map((ch) => (
+                          <span
+                            key={ch}
+                            className="inline-flex rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
+                          >
+                            {formatChannelLabel(ch)}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                      {has_attachments || attachment_count > 0 ? (
+                        <span className="inline-flex rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                          {attachment_count > 0 ? `Attachments (${attachment_count})` : "Attachment"}
+                        </span>
+                      ) : null}
+                    </div>
+                    {conversation_ref ? (
+                      <p
+                        className="mt-0.5 max-w-[160px] truncate font-mono text-[10px] text-slate-500"
+                        title={`Thread: ${conversation_ref}`}
+                      >
+                        Thread: {conversation_ref}
+                      </p>
+                    ) : null}
+                  </td>
+
                   <td className="whitespace-nowrap px-4 py-3 text-slate-700">
-                    {customer_name ?? (
-                      <span className="italic text-slate-400">Unidentified</span>
-                    )}
+                    <div>
+                      {customer_name ?? (
+                        <span className="italic text-slate-400">Unidentified</span>
+                      )}
+                    </div>
+                    {typeof customer_identity_verified === "boolean" ? (
+                      <span
+                        data-testid={`identity-badge-${c.case_reference}`}
+                        className={`mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          customer_identity_verified
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {customer_identity_verified ? "Verified ID" : "Unverified ID"}
+                      </span>
+                    ) : null}
                   </td>
 
                   <td className="max-w-xs px-4 py-3">

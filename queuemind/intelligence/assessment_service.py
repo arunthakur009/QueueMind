@@ -76,6 +76,7 @@ def assess_case(
     case = session.scalar(
         select(Case)
         .options(joinedload(Case.case_messages).joinedload(CaseMessage.message))
+        .execution_options(populate_existing=True)
         .where(Case.id == case_id)
     )
     if case is None:

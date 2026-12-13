@@ -55,8 +55,28 @@ export function ConversationTimeline({ messages }: ConversationTimelineProps) {
         <ol className="mt-4 space-y-4" data-testid="conversation-messages">
           {ordered.map((entry, idx) => {
             const msg = entry.message;
-            const metadataEntries = safeMetadataEntries(msg.metadata ?? {});
+            const rawMeta = msg.metadata ?? {};
+            const metadataEntries = safeMetadataEntries(rawMeta);
             const attachments = msg.attachments ?? [];
+            const emailProvider =
+              typeof rawMeta.provider_inbound_email === "object" &&
+              rawMeta.provider_inbound_email !== null
+                ? (rawMeta.provider_inbound_email as Record<string, unknown>)
+                : null;
+            const emailThreading =
+              emailProvider &&
+              typeof emailProvider.email_threading === "object" &&
+              emailProvider.email_threading !== null
+                ? (emailProvider.email_threading as Record<string, unknown>)
+                : null;
+            const threadRef =
+              typeof rawMeta.conversation_id === "string" && rawMeta.conversation_id.trim()
+                ? rawMeta.conversation_id.trim()
+                : emailThreading && typeof emailThreading.thread_id === "string"
+                  ? emailThreading.thread_id
+                  : null;
+            const msgVerified =
+              typeof rawMeta.identity_verified === "boolean" ? rawMeta.identity_verified : null;
 
             return (
               <li
@@ -79,6 +99,25 @@ export function ConversationTimeline({ messages }: ConversationTimelineProps) {
                     <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
                       {formatEnumLabel(entry.relationship_type)}
                     </span>
+                    {msgVerified !== null ? (
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                          msgVerified
+                            ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
+                            : "border border-amber-200 bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {msgVerified ? "Verified Identity" : "Unverified Sender"}
+                      </span>
+                    ) : null}
+                    {threadRef ? (
+                      <span
+                        className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600"
+                        data-testid={`message-thread-ref-${idx}`}
+                      >
+                        Thread: {threadRef}
+                      </span>
+                    ) : null}
                     {msg.language ? (
                       <span className="text-slate-500">Lang: {msg.language}</span>
                     ) : null}

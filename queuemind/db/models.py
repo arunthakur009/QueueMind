@@ -27,6 +27,7 @@ from queuemind.enums import (
     CaseStatus,
     Channel,
     ExternalActionStatus,
+    InboundEventStatus,
     Priority,
     RelationshipType,
     UserRole,
@@ -423,3 +424,60 @@ class ExternalActionExecution(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class InboundWebhookEvent(Base):
+    """Durable database inbox ledger tracking multi-channel webhook/intake receipts."""
+
+    __tablename__ = "inbound_webhook_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "channel",
+            "external_event_id",
+            name="uq_inbound_webhook_tenant_channel_event",
+        ),
+        Index(
+            "ix_inbound_webhook_tenant_status_created",
+            "tenant_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=DEFAULT_TENANT_ID,
+        index=True,
+    )
+    channel: Mapped[Channel] = mapped_column(_enum_col(Channel), nullable=False, index=True)
+    provider_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[InboundEventStatus] = mapped_column(
+        _enum_col(InboundEventStatus),
+        nullable=False,
+        default=InboundEventStatus.RECEIVED,
+        index=True,
+    )
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    complaint_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("complaint_messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    case_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)
+    processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utc_now)

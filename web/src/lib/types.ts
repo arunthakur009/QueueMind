@@ -264,6 +264,12 @@ export interface QueueItemResponse {
   customer_name: string | null;
   message_count: number;
   latest_assessment: RiskAssessmentRead | null;
+  channels?: Channel[];
+  latest_channel?: Channel | null;
+  conversation_ref?: string | null;
+  customer_identity_verified?: boolean | null;
+  has_attachments?: boolean;
+  attachment_count?: number;
 }
 
 export interface QueueSummaryResponse {

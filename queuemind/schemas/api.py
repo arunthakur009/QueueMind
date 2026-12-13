@@ -10,6 +10,7 @@ from queuemind.enums import (
     ActorType,
     CaseCategory,
     CaseStatus,
+    Channel,
     ExternalActionStatus,
     Priority,
     RelationshipType,
@@ -133,6 +134,12 @@ class QueueItemResponse(BaseModel):
     customer_name: str | None = None
     message_count: int
     latest_assessment: RiskAssessmentRead | None = None
+    channels: list[Channel] = Field(default_factory=list)
+    latest_channel: Channel | None = None
+    conversation_ref: str | None = None
+    customer_identity_verified: bool | None = None
+    has_attachments: bool = False
+    attachment_count: int = 0
 
 
 class QueueSummaryResponse(BaseModel):
@@ -281,3 +288,46 @@ class VerificationFindingResponse(BaseModel):
     company_record_summary: dict[str, Any] | None = None
     limitations: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
+
+
+class ChannelStatusRead(BaseModel):
+    """Configuration readiness report for an inbound complaint channel."""
+
+    channel: Channel
+    provider_name: str
+    configured: bool
+    status: Literal["operational", "unconfigured"]
+
+
+class WebChatSessionResponse(BaseModel):
+    """Issued signed web chat conversation token metadata."""
+
+    token: str
+    token_type: Literal["WebChat"] = "WebChat"
+    expires_in: int
+    conversation_id: str
+    tenant_id: UUID
+    mode: Literal["anonymous", "authenticated"]
+
+
+class IntakeReceiptItem(BaseModel):
+    """Sanitized processing outcome for one accepted inbound channel message."""
+
+    channel: Channel
+    external_event_id: str
+    external_message_id: str
+    conversation_id: str | None = None
+    case_reference: str
+    message_id: UUID
+    priority: Priority
+    relationship_type: RelationshipType
+    identity_verified: bool
+    idempotent_replay: bool
+
+
+class WebhookIntakeResponse(BaseModel):
+    """Durable acknowledgement returned to inbound webhook callers."""
+
+    accepted: bool = True
+    processed_count: int
+    items: list[IntakeReceiptItem] = Field(default_factory=list)
