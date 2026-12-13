@@ -148,3 +148,13 @@ class VerificationStatus(StrEnum):
     CONTRADICTED = "contradicted"
     UNVERIFIED = "unverified"
     UNAVAILABLE = "unavailable"
+
+
+class InboundEventStatus(StrEnum):
+    """Lifecycle status of an inbound webhook or channel intake receipt."""
+
+    RECEIVED = "RECEIVED"
+    PROCESSED = "PROCESSED"
+    DUPLICATE = "DUPLICATE"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"

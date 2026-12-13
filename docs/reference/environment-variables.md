@@ -24,6 +24,23 @@ Every environment variable below was verified against `queuemind/config.py`, `ag
 | `QUEUEMIND_RATE_LIMIT_WINDOW_SECONDS` | Rate-limit sliding window duration (seconds) | Optional | `60` | `60` | No |
 | `QUEUEMIND_ALLOW_SQLITE_IN_PRODUCTION` | Escape hatch allowing SQLite in production (tests/local only) | Optional | `false` | `false` | No |
 | `QUEUEMIND_ENABLE_DEMO_USERS` | Explicit opt-in gate for `scripts.seed_demo_users` in non-production/demo deployments | Optional | `false` | `true` (blocked in `production`) | No |
+| `QUEUEMIND_WEBCHAT_SIGNING_SECRET` | HMAC-SHA256 key signing anonymous web chat tokens (>= 32 chars in prod/demo) | Required for anon webchat in prod/demo | Ephemeral dev/test secret | Generate 32+ random bytes | **Yes** |
+| `QUEUEMIND_WEBCHAT_TOKEN_TTL_SECONDS` | Web chat session token lifetime in seconds | Optional | `86400` | `86400` (`60`–`604800`) | No |
+| `QUEUEMIND_WEBCHAT_MAX_MESSAGE_CHARS` | Max characters per web chat message | Optional | `4000` | `4000` (`50`–`50000`) | No |
+| `QUEUEMIND_WEBCHAT_RATE_LIMIT_REQUESTS` | Max `/intake/webchat/*` requests per client per window | Optional | `30` | `30` | No |
+| `QUEUEMIND_WEBCHAT_DEFAULT_TENANT_SLUG` | Server-assigned tenant slug for anonymous web chat sessions | Optional | `default` | `default` | No |
+| `QUEUEMIND_INTAKE_WEBHOOK_RATE_LIMIT_REQUESTS` | Max `/intake/webhooks/*` requests per client per window | Optional | `120` | `120` | No |
+| `QUEUEMIND_EMAIL_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-QueueMind-Signature` on `/intake/webhooks/email` | Required for inbound email | None | Secret string | **Yes** |
+| `QUEUEMIND_EMAIL_REQUIRE_AUTH_PASS` | Require `spf=pass` and `dkim=pass` to mark inbound email senders verified | Optional | `true` | `true` | No |
+| `QUEUEMIND_EMAIL_TENANT_RECIPIENT_MAP` | JSON map of `{recipient_email: tenant_slug}` | Required for inbound email | `{}` | `{"support@example.com":"default"}` | No |
+| `QUEUEMIND_INSTAGRAM_APP_SECRET` | Meta App Secret verifying `X-Hub-Signature-256` | Required for live Instagram | None | Meta App Secret | **Yes** |
+| `QUEUEMIND_INSTAGRAM_VERIFY_TOKEN` | Meta webhook `hub.verify_token` challenge secret | Required for live Instagram | None | Random verify token | **Yes** |
+| `QUEUEMIND_INSTAGRAM_ACCOUNT_TENANT_MAP` | JSON map of `{ig_account_id: tenant_slug}` | Required for live Instagram | `{}` | `{"17841400000000000":"default"}` | No |
+| `QUEUEMIND_X_CONSUMER_SECRET` | X Consumer Secret for CRC challenge and `X-Twitter-Webhooks-Signature` | Required for live X | None | X Consumer Secret | **Yes** |
+| `QUEUEMIND_X_ACCOUNT_TENANT_MAP` | JSON map of `{for_user_id: tenant_slug}` | Required for live X | `{}` | `{"2244994945":"default"}` | No |
+| `QUEUEMIND_INTAKE_MAX_ATTACHMENTS` | Max attachments per inbound message | Optional | `5` | `5` (`0`–`50`) | No |
+| `QUEUEMIND_INTAKE_MAX_ATTACHMENT_BYTES` | Max declared metadata `size_bytes` per attachment | Optional | `10485760` | `10485760` (`10 MiB`) | No |
+| `QUEUEMIND_INTAKE_ALLOWED_ATTACHMENT_MIMES` | Allowed MIME allowlist checked alongside safe extensions | Optional | `["application/pdf","image/png","image/jpeg","text/plain"]` | JSON list | No |
 
 ## 2. Eve Agent Runtime (`agent/`)
 

@@ -108,21 +108,36 @@ describe("Stage 4 Queue Dashboard", () => {
   });
 
   it("renders initial loading skeleton, queue rows, P0/P1 visual treatment, and BFF-only requests", async () => {
-    const p0 = makeQueueItem({
-      case_reference: "CASE-0003",
-      priority: "P0_CRITICAL",
-      category: "PRODUCT_SAFETY",
-      customer_name: "Lakshmi R.",
-    });
-    const p1 = makeQueueItem({
-      id: "44444444-4444-4444-8444-444444444444",
-      case_reference: "CASE-0007",
-      priority: "P1_HIGH",
-      category: "LEGAL",
-      title: "Law firm notice regarding washing machine",
-      customer_name: "Law Firm LLP",
-      risk_types: ["LEGAL_EXPOSURE"],
-    });
+    const p0 = {
+      ...makeQueueItem({
+        case_reference: "CASE-0003",
+        priority: "P0_CRITICAL",
+        category: "PRODUCT_SAFETY",
+        customer_name: "Lakshmi R.",
+      }),
+      channels: ["email" as const],
+      latest_channel: "email" as const,
+      conversation_ref: "<thread-lakshmi@example.com>",
+      customer_identity_verified: true,
+      has_attachments: true,
+      attachment_count: 1,
+    };
+    const p1 = {
+      ...makeQueueItem({
+        id: "44444444-4444-4444-8444-444444444444",
+        case_reference: "CASE-0007",
+        priority: "P1_HIGH",
+        category: "LEGAL",
+        title: "Law firm notice regarding washing machine",
+        customer_name: "Law Firm LLP",
+        risk_types: ["LEGAL_EXPOSURE"],
+      }),
+      channels: ["x" as const],
+      latest_channel: "x" as const,
+      customer_identity_verified: false,
+      has_attachments: false,
+      attachment_count: 0,
+    };
 
     const fetchSpy = mockQueueFetch([p0, p1]);
     render(<QueueDashboard />);
@@ -139,6 +154,14 @@ describe("Stage 4 Queue Dashboard", () => {
     expect(screen.getByTestId("p0-safety-banner")).toHaveTextContent("CASE-0003");
     expect(screen.getByTestId("priority-badge-CASE-0003")).toHaveClass("bg-red-600");
     expect(screen.getByTestId("priority-badge-CASE-0007")).toHaveClass("bg-orange-100");
+    expect(screen.getByTestId("queue-channels-CASE-0003")).toHaveTextContent("Email");
+    expect(screen.getByTestId("queue-channels-CASE-0003")).toHaveTextContent("Attachments (1)");
+    expect(screen.getByTestId("queue-channels-CASE-0003")).toHaveTextContent(
+      "Thread: <thread-lakshmi@example.com>",
+    );
+    expect(screen.getByTestId("identity-badge-CASE-0003")).toHaveTextContent("Verified ID");
+    expect(screen.getByTestId("queue-channels-CASE-0007")).toHaveTextContent("X (Twitter)");
+    expect(screen.getByTestId("identity-badge-CASE-0007")).toHaveTextContent("Unverified ID");
 
     for (const [url] of fetchSpy.mock.calls) {
       expect(String(url)).toMatch(/^\/api\/backend\//);

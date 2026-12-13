@@ -663,6 +663,7 @@ def ingest_complaint_message(
             )
         )
         session.flush()
+        session.expire(matched_case, ["case_messages"])
         target_case = matched_case
         audit_action = "CASE_LINKED"
     else:

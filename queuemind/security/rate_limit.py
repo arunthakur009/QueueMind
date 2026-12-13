@@ -30,6 +30,14 @@ class SlidingWindowRateLimiter:
             while dq and dq[0] <= cutoff:
                 dq.popleft()
 
+            if len(self._buckets) > 10_000:
+                stale_keys = [
+                    k for k, vals in self._buckets.items() if not vals or vals[-1] <= cutoff
+                ]
+                for stale in stale_keys:
+                    del self._buckets[stale]
+                dq = self._buckets.setdefault(key, deque())
+
             if len(dq) >= limit:
                 retry_after = max(1, int(dq[0] + window_seconds - now) + 1)
                 return False, retry_after

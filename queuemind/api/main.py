@@ -30,7 +30,26 @@ from queuemind.db.models import (
     User,
 )
 from queuemind.db.session import get_db, get_engine
-from queuemind.enums import ActorType, ApprovalStatus, CaseCategory, CaseStatus, Priority, UserRole
+from queuemind.enums import (
+    ActorType,
+    ApprovalStatus,
+    CaseCategory,
+    CaseStatus,
+    Channel,
+    Priority,
+    UserRole,
+)
+from queuemind.intake import (
+    InboundEmailAdapter,
+    InstagramWebhookAdapter,
+    IntakeAuthError,
+    IntakeUnconfiguredError,
+    IntakeValidationError,
+    WebChatIntakeAdapter,
+    XWebhookAdapter,
+    process_normalized_messages,
+)
+from queuemind.intake.webchat import WebChatSessionRequest
 from queuemind.integrations import (
     DEFAULT_ADAPTER_REGISTRY,
     ActionConflictError,
@@ -71,9 +90,11 @@ from queuemind.schemas.api import (
     CaseDetailResponse,
     CaseMessageDetail,
     CaseStatusUpdateRequest,
+    ChannelStatusRead,
     ExternalActionExecuteRequest,
     ExternalActionExecutionRead,
     HealthResponse,
+    IntakeReceiptItem,
     PrincipalResponse,
     QueueItemResponse,
     QueueSummaryResponse,
@@ -81,6 +102,8 @@ from queuemind.schemas.api import (
     UserCreateRequest,
     UserRead,
     VerificationFindingResponse,
+    WebChatSessionResponse,
+    WebhookIntakeResponse,
 )
 from queuemind.schemas.case import CaseRead
 from queuemind.schemas.complaint import ComplaintMessageRead
@@ -94,7 +117,7 @@ from queuemind.security.dependencies import (
 )
 from queuemind.security.passwords import verify_password
 from queuemind.security.rate_limit import SlidingWindowRateLimiter
-from queuemind.security.tokens import create_access_token
+from queuemind.security.tokens import TokenValidationError, create_access_token, decode_access_token
 from queuemind.security.users import UserAlreadyExistsError, create_user
 from queuemind.verification import (
     verify_installation_history,
@@ -241,6 +264,7 @@ REQUIRED_SCHEMA_TABLES: frozenset[str] = frozenset(
         "approvals",
         "audit_logs",
         "external_action_executions",
+        "inbound_webhook_events",
     }
 )
 
@@ -325,12 +349,18 @@ def create_app() -> FastAPI:
 
             path = request.url.path
             if path not in {"/health", "/ready"}:
-                scope = "auth" if path == "/auth/token" else "api"
-                limit = (
-                    runtime_settings.auth_rate_limit_requests
-                    if scope == "auth"
-                    else runtime_settings.rate_limit_requests
-                )
+                if path == "/auth/token":
+                    scope = "auth"
+                    limit = runtime_settings.auth_rate_limit_requests
+                elif path.startswith("/intake/webchat"):
+                    scope = "intake_webchat"
+                    limit = runtime_settings.webchat_rate_limit_requests
+                elif path.startswith("/intake/webhooks"):
+                    scope = "intake_webhooks"
+                    limit = runtime_settings.intake_webhook_rate_limit_requests
+                else:
+                    scope = "api"
+                    limit = runtime_settings.rate_limit_requests
                 allowed, retry_after = application.state.rate_limiter.check(
                     scope=scope,
                     client_key=_client_key(request),
@@ -1077,8 +1107,8 @@ def create_app() -> FastAPI:
             .outerjoin(Case.customer)
             .where(Case.tenant_id == principal.tenant_id)
             .options(
-                joinedload(Case.customer),
-                joinedload(Case.case_messages),
+                joinedload(Case.customer).joinedload(Customer.identities),
+                joinedload(Case.case_messages).joinedload(CaseMessage.message),
                 joinedload(Case.risk_assessments),
             )
         )
@@ -1122,6 +1152,36 @@ def create_app() -> FastAPI:
                 if c.risk_assessments
                 else None
             )
+            ordered_links = sorted(
+                c.case_messages,
+                key=lambda link: (as_utc(link.message.received_at), as_utc(link.linked_at)),
+            )
+            channels: list[Channel] = []
+            attachment_count = 0
+            conversation_ref: str | None = None
+            for link in ordered_links:
+                msg = link.message
+                if msg.channel not in channels:
+                    channels.append(msg.channel)
+                attachment_count += len(msg.attachments or [])
+                meta = msg.metadata_ if isinstance(msg.metadata_, dict) else {}
+                conv_val = meta.get("conversation_id")
+                if isinstance(conv_val, str) and conv_val.strip():
+                    conversation_ref = conv_val.strip()
+                else:
+                    for ns_key in ("provider_inbound_email", "provider_email"):
+                        ns = meta.get(ns_key)
+                        if isinstance(ns, dict):
+                            threading = ns.get("email_threading")
+                            if isinstance(threading, dict) and isinstance(
+                                threading.get("thread_id"), str
+                            ):
+                                conversation_ref = str(threading["thread_id"])
+            identity_verified: bool | None = (
+                any(ident.verified for ident in c.customer.identities)
+                if c.customer is not None
+                else (False if ordered_links else None)
+            )
             items.append(
                 QueueItemResponse(
                     case=CaseRead.model_validate(c),
@@ -1130,6 +1190,12 @@ def create_app() -> FastAPI:
                     latest_assessment=(
                         RiskAssessmentRead.model_validate(latest) if latest else None
                     ),
+                    channels=channels,
+                    latest_channel=channels[-1] if channels else None,
+                    conversation_ref=conversation_ref,
+                    customer_identity_verified=identity_verified,
+                    has_attachments=attachment_count > 0,
+                    attachment_count=attachment_count,
                 )
             )
         return items
@@ -1665,6 +1731,293 @@ def create_app() -> FastAPI:
         session: DbSession,
     ) -> VerificationFindingResponse:
         return _run_case_verification(case_id, principal, session, verify_service_history)
+
+    # ------------------------------------------------------------------
+    # Stage 2: Multi-channel complaint intake & webhooks
+    # ------------------------------------------------------------------
+    webchat_adapter = WebChatIntakeAdapter()
+    email_adapter = InboundEmailAdapter()
+    instagram_adapter = InstagramWebhookAdapter()
+    x_adapter = XWebhookAdapter()
+
+    def _raise_intake_error(exc: Exception, *, auth_status: int = status.HTTP_401_UNAUTHORIZED):
+        if isinstance(exc, IntakeUnconfiguredError):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        if isinstance(exc, IntakeAuthError):
+            raise HTTPException(status_code=auth_status, detail=str(exc)) from exc
+        if isinstance(exc, IntakeValidationError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        raise exc
+
+    def _resolve_optional_bearer_principal(
+        authorization: str | None, session: Session
+    ) -> AuthenticatedPrincipal | None:
+        if not authorization or not authorization.strip():
+            return None
+        parts = authorization.strip().split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Malformed Authorization Bearer header.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        try:
+            claims = decode_access_token(parts[1].strip())
+        except TokenValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+        user = session.scalar(
+            select(User).where(
+                User.id == claims.user_id,
+                User.tenant_id == claims.tenant_id,
+                User.is_active.is_(True),
+            )
+        )
+        tenant = session.scalar(
+            select(Tenant).where(Tenant.id == claims.tenant_id, Tenant.is_active.is_(True))
+        )
+        if user is None or tenant is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User or tenant is inactive or no longer exists.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return AuthenticatedPrincipal(
+            user_id=user.id,
+            tenant_id=tenant.id,
+            tenant_slug=tenant.slug,
+            username=user.username,
+            display_name=user.display_name,
+            role=user.role,
+        )
+
+    def _to_webhook_response(outcomes) -> WebhookIntakeResponse:
+        return WebhookIntakeResponse(
+            accepted=True,
+            processed_count=len(outcomes),
+            items=[
+                IntakeReceiptItem(
+                    channel=o.channel,
+                    external_event_id=o.external_event_id,
+                    external_message_id=o.external_message_id,
+                    conversation_id=o.conversation_id,
+                    case_reference=o.case_reference,
+                    message_id=o.message_id,
+                    priority=o.priority,
+                    relationship_type=o.relationship_type,
+                    identity_verified=o.identity_verified,
+                    idempotent_replay=o.idempotent_replay,
+                )
+                for o in outcomes
+            ],
+        )
+
+    @application.get("/intake/channels", response_model=list[ChannelStatusRead], tags=["intake"])
+    def get_intake_channel_statuses(principal: CurrentPrincipal) -> list[ChannelStatusRead]:
+        _ = principal
+        runtime_settings = get_settings()
+        adapters = (webchat_adapter, email_adapter, instagram_adapter, x_adapter)
+        return [
+            ChannelStatusRead(**adapter.status_summary(runtime_settings)) for adapter in adapters
+        ]
+
+    @application.post(
+        "/intake/webchat/session",
+        response_model=WebChatSessionResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["intake"],
+    )
+    def create_webchat_session(
+        session: DbSession,
+        payload: WebChatSessionRequest | None = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> WebChatSessionResponse:
+        runtime_settings = get_settings()
+        principal = _resolve_optional_bearer_principal(authorization, session)
+        req = payload or WebChatSessionRequest()
+        try:
+            token, ttl, conv_id, tenant_id_str, mode = webchat_adapter.create_session_token(
+                session,
+                settings=runtime_settings,
+                req=req,
+                operator_principal=principal,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        return WebChatSessionResponse(
+            token=token,
+            expires_in=ttl,
+            conversation_id=conv_id,
+            tenant_id=UUID(tenant_id_str),
+            mode=mode,
+        )
+
+    @application.post(
+        "/intake/webchat/messages",
+        response_model=WebhookIntakeResponse,
+        tags=["intake"],
+    )
+    async def ingest_webchat_message(
+        request: Request,
+        session: DbSession,
+        webchat_token: Annotated[str | None, Header(alias="X-WebChat-Token")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> WebhookIntakeResponse:
+        runtime_settings = get_settings()
+        principal = _resolve_optional_bearer_principal(authorization, session)
+        raw_body = await request.body()
+        try:
+            normalized = webchat_adapter.normalize_message(
+                session,
+                settings=runtime_settings,
+                raw_body=raw_body,
+                chat_token=webchat_token,
+                bearer_principal=principal,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        conv_allowed, conv_retry_after = application.state.rate_limiter.check(
+            scope="intake_webchat_conversation",
+            client_key=f"{normalized.identity_context.tenant_id}:{normalized.conversation_id}",
+            limit=runtime_settings.webchat_rate_limit_requests,
+            window_seconds=runtime_settings.rate_limit_window_seconds,
+        )
+        if not conv_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Conversation rate limit exceeded. Retry later.",
+                headers={"Retry-After": str(conv_retry_after)},
+            )
+        try:
+            outcomes = process_normalized_messages(
+                session,
+                messages=[normalized],
+                signature_verified=True,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        return _to_webhook_response(outcomes)
+
+    @application.post(
+        "/intake/webhooks/email",
+        response_model=WebhookIntakeResponse,
+        tags=["intake"],
+    )
+    async def ingest_email_webhook(
+        request: Request,
+        session: DbSession,
+        signature: Annotated[str | None, Header(alias="X-QueueMind-Signature")] = None,
+    ) -> WebhookIntakeResponse:
+        runtime_settings = get_settings()
+        raw_body = await request.body()
+        try:
+            messages = email_adapter.authenticate_and_parse(
+                session,
+                settings=runtime_settings,
+                raw_body=raw_body,
+                signature_header=signature,
+            )
+            outcomes = process_normalized_messages(
+                session,
+                messages=messages,
+                signature_verified=True,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        return _to_webhook_response(outcomes)
+
+    @application.get("/intake/webhooks/instagram", tags=["intake"])
+    def verify_instagram_webhook(
+        hub_mode: Annotated[str | None, Query(alias="hub.mode")] = None,
+        hub_verify_token: Annotated[str | None, Query(alias="hub.verify_token")] = None,
+        hub_challenge: Annotated[str | None, Query(alias="hub.challenge")] = None,
+    ) -> Response:
+        runtime_settings = get_settings()
+        try:
+            challenge = instagram_adapter.verify_challenge(
+                settings=runtime_settings,
+                mode=hub_mode,
+                verify_token=hub_verify_token,
+                challenge=hub_challenge,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc, auth_status=status.HTTP_403_FORBIDDEN)
+        return Response(content=challenge, media_type="text/plain")
+
+    @application.post(
+        "/intake/webhooks/instagram",
+        response_model=WebhookIntakeResponse,
+        tags=["intake"],
+    )
+    async def ingest_instagram_webhook(
+        request: Request,
+        session: DbSession,
+        signature: Annotated[str | None, Header(alias="X-Hub-Signature-256")] = None,
+    ) -> WebhookIntakeResponse:
+        runtime_settings = get_settings()
+        raw_body = await request.body()
+        try:
+            messages = instagram_adapter.authenticate_and_parse(
+                session,
+                settings=runtime_settings,
+                raw_body=raw_body,
+                signature_header=signature,
+            )
+            outcomes = process_normalized_messages(
+                session,
+                messages=messages,
+                signature_verified=True,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        return _to_webhook_response(outcomes)
+
+    @application.get("/intake/webhooks/x", tags=["intake"])
+    def verify_x_webhook_crc(
+        crc_token: Annotated[str, Query(min_length=1, max_length=256)],
+    ) -> dict[str, str]:
+        runtime_settings = get_settings()
+        try:
+            return x_adapter.compute_crc_challenge(
+                settings=runtime_settings, crc_token=crc_token
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+
+    @application.post(
+        "/intake/webhooks/x",
+        response_model=WebhookIntakeResponse,
+        tags=["intake"],
+    )
+    async def ingest_x_webhook(
+        request: Request,
+        session: DbSession,
+        signature: Annotated[str | None, Header(alias="X-Twitter-Webhooks-Signature")] = None,
+    ) -> WebhookIntakeResponse:
+        runtime_settings = get_settings()
+        raw_body = await request.body()
+        try:
+            messages = x_adapter.authenticate_and_parse(
+                session,
+                settings=runtime_settings,
+                raw_body=raw_body,
+                signature_header=signature,
+            )
+            outcomes = process_normalized_messages(
+                session,
+                messages=messages,
+                signature_verified=True,
+            )
+        except Exception as exc:
+            _raise_intake_error(exc)
+        return _to_webhook_response(outcomes)
 
     return application
 

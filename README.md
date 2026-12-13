@@ -35,7 +35,7 @@ flowchart LR
 - **Vercel Eve Runtime (`agent/`, port `4274`):** Validates HS256 JWTs on `/eve/v1/*`, isolates caller JWTs inside an in-memory server-side vault, propagates operator identity to specialist subagents, and enforces `approval: always()` HITL prompts on `request_action_approval`.
 - **FastAPI Backend (`queuemind/`, port `8000`):** Runs deterministic classification, risk detection, priority overrides, RBAC, multi-tenant scoping, atomic approval state transitions, mock external adapters, and SHA-256 hash-chained auditing.
 
-Detailed architecture docs: [Overview](docs/architecture/overview.md) | [Backend](docs/architecture/backend.md) | [Agent Runtime](docs/architecture/agent-runtime.md) | [Dashboard](docs/architecture/dashboard.md) | [Data Model](docs/architecture/data-model.md) | [Request Lifecycle](docs/architecture/request-lifecycle.md)
+Detailed architecture docs: [Overview](docs/architecture/overview.md) | [Backend](docs/architecture/backend.md) | [Agent Runtime](docs/architecture/agent-runtime.md) | [Dashboard](docs/architecture/dashboard.md) | [Data Model](docs/architecture/data-model.md) | [Request Lifecycle](docs/architecture/request-lifecycle.md) | [Multi-Channel Intake](docs/reference/multichannel-intake.md)
 
 ---
 

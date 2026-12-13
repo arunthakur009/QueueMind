@@ -285,3 +285,134 @@ def test_postgres_concurrent_ingestion_and_case_allocation(pg_dsn: str) -> None:
             assert len(persisted) == 1
     finally:
         engine.dispose()
+
+
+def test_postgres_concurrent_multichannel_intake(
+    pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify PostgreSQL handles concurrent duplicate WebChat & Email intake webhooks."""
+    import hashlib
+    import hmac
+    import json
+    from threading import Barrier
+
+    from queuemind.config import get_settings
+    from queuemind.db.models import ComplaintMessage, InboundWebhookEvent
+    from queuemind.intake import (
+        InboundEmailAdapter,
+        WebChatIntakeAdapter,
+        process_normalized_messages,
+    )
+    from queuemind.intake.webchat import WebChatSessionRequest
+
+    email_secret = "pg-email-secret-0123456789abcdef"
+    monkeypatch.setenv("QUEUEMIND_WEBCHAT_SIGNING_SECRET", "pg-wc-signing-secret-0123456789abcdef")
+    monkeypatch.setenv("QUEUEMIND_EMAIL_WEBHOOK_SECRET", email_secret)
+    monkeypatch.setenv(
+        "QUEUEMIND_EMAIL_TENANT_RECIPIENT_MAP",
+        json.dumps({"support@pg.test": "default"}),
+    )
+    get_settings.cache_clear()
+    settings = get_settings()
+
+    base_env = {**os.environ, "DATABASE_URL": pg_dsn}
+    base_env.pop("QUEUEMIND_DATABASE_URL", None)
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], check=True, env=base_env)
+
+    engine = create_db_engine(database_url=pg_dsn)
+    factory = create_session_factory(engine)
+    try:
+        with factory() as seed_session:
+            seed_database(seed_session)
+            wc_adapter = WebChatIntakeAdapter()
+            chat_token, _, conv_id, _, _ = wc_adapter.create_session_token(
+                seed_session, settings=settings, req=WebChatSessionRequest()
+            )
+
+        wc_body = json.dumps(
+            {
+                "client_message_id": "pg-wc-dup-1",
+                "sender_name": "PG WebChat User",
+                "message_text": "My geyser is sparking!",
+            }
+        ).encode("utf-8")
+        barrier_wc = Barrier(2)
+
+        def _submit_wc(_worker: int) -> tuple[bool, str]:
+            with factory() as ws:
+                barrier_wc.wait(timeout=5)
+                msg = WebChatIntakeAdapter().normalize_message(
+                    ws, settings=settings, raw_body=wc_body, chat_token=chat_token
+                )
+                outcomes = process_normalized_messages(
+                    ws, messages=[msg], signature_verified=True
+                )
+                return outcomes[0].idempotent_replay, outcomes[0].case_reference
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            wc_outcomes = list(pool.map(_submit_wc, [1, 2]))
+        assert sorted(r[0] for r in wc_outcomes) == [False, True]
+        assert wc_outcomes[0][1] == wc_outcomes[1][1]
+
+        em_body = json.dumps(
+            {
+                "event_id": "pg-email-dup-1",
+                "message_id": "<pg-dup-1@example.com>",
+                "from_email": "pgbuyer@example.com",
+                "to_email": "support@pg.test",
+                "body_text": "Order #99220 not delivered yet.",
+                "received_at": "2026-04-17T10:00:00Z",
+                "auth_results": {
+                    "spf": "pass",
+                    "dkim": "pass",
+                    "dmarc": "pass",
+                    "dkim_domain": "example.com",
+                },
+            }
+        ).encode("utf-8")
+        sig = (
+            "sha256="
+            + hmac.new(email_secret.encode("utf-8"), em_body, hashlib.sha256).hexdigest()
+        )
+        barrier_em = Barrier(2)
+
+        def _submit_em(_worker: int) -> tuple[bool, str]:
+            with factory() as ws:
+                barrier_em.wait(timeout=5)
+                msgs = InboundEmailAdapter().authenticate_and_parse(
+                    ws, settings=settings, raw_body=em_body, signature_header=sig
+                )
+                outcomes = process_normalized_messages(
+                    ws, messages=msgs, signature_verified=True
+                )
+                return outcomes[0].idempotent_replay, outcomes[0].case_reference
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            em_outcomes = list(pool.map(_submit_em, [1, 2]))
+        assert sorted(r[0] for r in em_outcomes) == [False, True]
+        assert em_outcomes[0][1] == em_outcomes[1][1]
+
+        with factory() as check_sess:
+            assert (
+                len(
+                    check_sess.scalars(
+                        select(InboundWebhookEvent).where(
+                            InboundWebhookEvent.external_event_id == f"wc:{conv_id}:pg-wc-dup-1"
+                        )
+                    ).all()
+                )
+                == 1
+            )
+            assert (
+                len(
+                    check_sess.scalars(
+                        select(ComplaintMessage).where(
+                            ComplaintMessage.external_message_id == "<pg-dup-1@example.com>"
+                        )
+                    ).all()
+                )
+                == 1
+            )
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()

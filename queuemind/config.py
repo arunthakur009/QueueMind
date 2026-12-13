@@ -8,6 +8,7 @@ from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _EPHEMERAL_DEV_SECRET: str | None = None
+_EPHEMERAL_WEBCHAT_SECRET: str | None = None
 
 
 def normalize_database_url(url: str) -> str:
@@ -56,6 +57,31 @@ class Settings(BaseSettings):
     auth_require_issuer_audience: bool = False
     enable_demo_users: bool = False
 
+    # Multi-channel complaint intake (Stage 2)
+    webchat_signing_secret: str | None = None
+    webchat_token_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
+    webchat_max_message_chars: int = Field(default=4000, ge=50, le=50000)
+    webchat_rate_limit_requests: int = Field(default=30, ge=1, le=10_000)
+    webchat_default_tenant_slug: str = Field(default="default", min_length=1, max_length=64)
+    intake_webhook_rate_limit_requests: int = Field(default=120, ge=1, le=100_000)
+
+    email_webhook_secret: str | None = None
+    email_require_auth_pass: bool = True
+    email_tenant_recipient_map: dict[str, str] = Field(default_factory=dict)
+
+    instagram_app_secret: str | None = None
+    instagram_verify_token: str | None = None
+    instagram_account_tenant_map: dict[str, str] = Field(default_factory=dict)
+
+    x_consumer_secret: str | None = None
+    x_account_tenant_map: dict[str, str] = Field(default_factory=dict)
+
+    intake_max_attachments: int = Field(default=5, ge=0, le=50)
+    intake_max_attachment_bytes: int = Field(default=10_485_760, ge=1024, le=104_857_600)
+    intake_allowed_attachment_mimes: list[str] = Field(
+        default_factory=lambda: ["application/pdf", "image/png", "image/jpeg", "text/plain"]
+    )
+
     @field_validator("database_url", mode="before")
     @classmethod
     def _normalize_db_url(cls, value: object) -> object:
@@ -63,9 +89,9 @@ class Settings(BaseSettings):
             return normalize_database_url(value)
         return value
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "intake_allowed_attachment_mimes", mode="before")
     @classmethod
-    def _parse_cors_origins(cls, value: object) -> object:
+    def _parse_string_list(cls, value: object) -> object:
         if isinstance(value, str):
             raw = value.strip()
             if not raw:
@@ -76,6 +102,42 @@ class Settings(BaseSettings):
                 return json.loads(raw)
             return [item.strip() for item in raw.split(",") if item.strip()]
         return value
+
+    @field_validator(
+        "email_tenant_recipient_map",
+        "instagram_account_tenant_map",
+        "x_account_tenant_map",
+        mode="before",
+    )
+    @classmethod
+    def _parse_json_mapping(cls, value: object) -> object:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return {}
+            import json
+
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("Tenant mapping must be a JSON object.")
+            return {str(k).strip(): str(v).strip() for k, v in parsed.items() if str(k).strip()}
+        return value
+
+    def resolved_webchat_signing_secret(self) -> str:
+        """Return web chat HMAC signing secret (fails closed in prod/demo if unconfigured)."""
+        global _EPHEMERAL_WEBCHAT_SECRET
+        if self.webchat_signing_secret and len(self.webchat_signing_secret.strip()) >= 32:
+            return self.webchat_signing_secret.strip()
+        if self.env in {"production", "demo"}:
+            raise ValueError(
+                "QUEUEMIND_WEBCHAT_SIGNING_SECRET must be set to at least 32 characters "
+                f"when anonymous web chat is used in {self.env} mode."
+            )
+        if self.webchat_signing_secret and self.webchat_signing_secret.strip():
+            return self.webchat_signing_secret.strip()
+        if _EPHEMERAL_WEBCHAT_SECRET is None:
+            _EPHEMERAL_WEBCHAT_SECRET = secrets.token_urlsafe(32)
+        return _EPHEMERAL_WEBCHAT_SECRET
 
     def resolved_auth_secret(self) -> str:
         """Return configured auth secret or an ephemeral dev/test secret (never in prod/demo)."""
